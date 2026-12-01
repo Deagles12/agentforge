@@ -1,0 +1,42 @@
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+from .gui import main as gui_main
+from .providers import discover_models
+from .runtime import get_project, service, set_project
+
+
+def main():
+    parser=argparse.ArgumentParser(prog="agentforge",description="Local OpenCode worker control plane")
+    sub=parser.add_subparsers(dest="command",required=True)
+    sub.add_parser("gui",help="Open the local control panel")
+    sub.add_parser("mcp",help="Run the Codex stdio MCP server")
+    models=sub.add_parser("models",help="Discover OpenCode models");models.add_argument("--json",action="store_true")
+    status=sub.add_parser("status",help="Show the selected project queue and usage state");status.add_argument("--project",type=Path)
+    project=sub.add_parser("project",help="Select a local Git project");project.add_argument("path",type=Path)
+    enqueue=sub.add_parser("enqueue",help="Add a worker task");enqueue.add_argument("title");enqueue.add_argument("prompt");enqueue.add_argument("--project",type=Path)
+    args=parser.parse_args()
+    if args.command=="gui":gui_main();return
+    if args.command=="mcp":
+        from .mcp_server import main as mcp_main
+        mcp_main();return
+    if args.command=="models":
+        models,error=discover_models()
+        rows=[{"id":m.id,"provider":m.provider,"free":m.free} for m in models]
+        print(json.dumps({"models":rows,"error":error},indent=2) if args.json else "\n".join(f"{'FREE' if m.free else 'PAID?'}\t{m.id}" for m in models))
+        return
+    if args.command=="project":print(set_project(args.path));return
+    if args.command=="status":
+        root=args.project or get_project()
+        if not root:raise SystemExit("No project selected. Run: agentforge project <git-repository>")
+        print(json.dumps(service(root).store.snapshot(),indent=2));return
+    if args.command=="enqueue":
+        root=args.project or get_project()
+        if not root:raise SystemExit("No project selected. Run: agentforge project <git-repository>")
+        print(service(root).enqueue(args.title,args.prompt));return
+
+
+if __name__=="__main__":main()

@@ -1,0 +1,80 @@
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+
+@dataclass
+class Settings:
+    max_workers: int = 3
+    budget_usd: float | None = None
+    allow_paid: bool = False
+    preferred_providers: tuple[str, ...] = ("opencode", "openrouter", "bonsai")
+    retries: int = 1
+    opencode_command: str = "opencode"
+
+    def __post_init__(self):
+        self.max_workers = max(1, min(5, int(self.max_workers)))
+        self.retries = max(0, min(2, int(self.retries)))
+
+    @classmethod
+    def load(cls, path: Path | None = None) -> "Settings":
+        path = path or Path.home() / ".agentforge" / "settings.json"
+        if not path.exists():
+            return cls()
+        data = json.loads(path.read_text(encoding="utf-8"))
+        allowed = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
+        if "preferred_providers" in allowed:
+            allowed["preferred_providers"] = tuple(allowed["preferred_providers"])
+        return cls(**allowed)
+
+    def save(self, path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(asdict(self), indent=2), encoding="utf-8")
+
+
+def validate_workspace(path: Path) -> Path:
+    """Require a real Git worktree; callers must keep generated files within it."""
+    candidate = path.expanduser().resolve(strict=True)
+    if not candidate.is_dir():
+        raise ValueError("Project path must be a directory")
+    result = subprocess.run(
+        ["git", "-C", str(candidate), "rev-parse", "--show-toplevel"],
+        capture_output=True, text=True, timeout=10,
+    )
+    if result.returncode:
+        raise ValueError("Project path must be a Git repository")
+    root = Path(result.stdout.strip()).resolve(strict=True)
+    try:
+        candidate.relative_to(root)
+    except ValueError as exc:
+        raise ValueError("Project path is outside its Git repository") from exc
+    return root
+
+
+def is_within(path: Path, root: Path) -> bool:
+    try:
+        path.resolve().relative_to(root.resolve())
+        return True
+    except ValueError:
+        return False
+
+
+def worker_environment() -> dict[str, str]:
+    # Keep Windows runtime paths but do not forward API keys or arbitrary secrets.
+    env = {k: v for k, v in os.environ.items()
+           if k.casefold() in {"path", "systemroot", "windir", "comspec", "userprofile", "appdata",
+                               "localappdata", "programdata", "homedrive", "homepath", "temp", "tmp",
+                               "codex_home", "opencode_config", "opencode_config_dir"}}
+    env["AGENTFORGE_WORKER"] = "1"
+    # A worker must not inherit parent MCP registrations that could recurse.
+    env["AGENTFORGE_MCP_DISABLED"] = "1"
+    env["OPENCODE_CONFIG_CONTENT"] = '{"mcp":{}}'
+    return env
+
+
+def is_worker_process() -> bool:
+    return os.environ.get("AGENTFORGE_WORKER") == "1"

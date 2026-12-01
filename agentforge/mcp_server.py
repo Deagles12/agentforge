@@ -1,0 +1,107 @@
+from __future__ import annotations
+
+import json
+import sys
+import threading
+from pathlib import Path
+
+from .config import is_worker_process
+from .providers import discover_models
+from .runtime import get_project, project_settings, service, set_project
+from .routing import recommend_route, rank_models
+
+
+TOOLS = [
+    {"name":"agentforge_set_project","description":"Select a local Git repository for AgentForge workers.","inputSchema":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}},
+    {"name":"agentforge_models","description":"List models discovered from the installed OpenCode CLI; no credentials are returned.","inputSchema":{"type":"object","properties":{}}},
+    {"name":"agentforge_recommend","description":"Recommend script, Codex, trial worker, or automatic worker based on task risk and measured worker quality.","inputSchema":{"type":"object","properties":{"prompt":{"type":"string"},"independent":{"type":"boolean"},"complexity":{"type":"string","enum":["low","medium","high"]},"risk":{"type":"string","enum":["low","medium","high"]}},"required":["prompt"]}},
+    {"name":"agentforge_status","description":"Read task, worker, queue, token, and provider-reported cost state.","inputSchema":{"type":"object","properties":{}}},
+    {"name":"agentforge_enqueue","description":"Queue an independent coding task for an isolated OpenCode worker. Pass only a short task, required file paths, concise context, and explicit unittest modules to validate on the host.","inputSchema":{"type":"object","properties":{"title":{"type":"string"},"prompt":{"type":"string"},"context":{"type":"string"},"files":{"type":"array","items":{"type":"string"}},"tests":{"type":"array","items":{"type":"string"}},"depends_on":{"type":"array","items":{"type":"string"}}},"required":["title","prompt"]}},
+    {"name":"agentforge_start","description":"Start the bounded local worker queue.","inputSchema":{"type":"object","properties":{}}},
+    {"name":"agentforge_pause","description":"Pause scheduling new worker tasks.","inputSchema":{"type":"object","properties":{}}},
+    {"name":"agentforge_stop","description":"Stop the AgentForge queue scheduler.","inputSchema":{"type":"object","properties":{}}},
+    {"name":"agentforge_logs","description":"Read recent worker log lines.","inputSchema":{"type":"object","properties":{"task_id":{"type":"string"}}}},
+    {"name":"agentforge_review","description":"Record Codex's actual review outcome for a completed worker; builds measured model acceptance/rework statistics.","inputSchema":{"type":"object","properties":{"task_id":{"type":"string"},"accepted":{"type":"boolean"},"rework":{"type":"boolean"}},"required":["task_id","accepted","rework"]}},
+]
+
+
+class Server:
+    def __init__(self):
+        self.agent = None
+
+    def call(self, name: str, args: dict):
+        if name == "agentforge_set_project":
+            root = set_project(args["path"])
+            if self.agent:self.agent.stop()
+            self.agent = None
+            return {"project":str(root)}
+        if name == "agentforge_models":
+            models, error = discover_models()
+            project=get_project();stats=service(project).store.model_stats() if project else {}
+            return {"models":rank_models(models,stats),"error":error}
+        if name == "agentforge_recommend":
+            project=get_project();stats=service(project).store.model_stats() if project else {}
+            models,_=discover_models()
+            ranked=rank_models(models,stats)
+            best=ranked[0] if ranked else {"reviewed":0,"accepted_rate":0.0,"id":None}
+            return {**recommend_route(args["prompt"],independent=args.get("independent",False),complexity=args.get("complexity"),risk=args.get("risk"),accepted_rate=best["accepted_rate"],samples=best["reviewed"]),"model":best.get("id"),"model_performance":stats}
+        if name == "agentforge_status":
+            project = get_project()
+            return {"project":str(project) if project else None,"status":service(project).store.snapshot() if project else None}
+        if name == "agentforge_enqueue":
+            task_id = service().enqueue(args["title"],args["prompt"],args.get("depends_on"),args.get("context",""),args.get("files",[]),args.get("tests",[]))
+            return {"task_id":task_id}
+        if name == "agentforge_start":
+            self._service().start()
+            return {"queue":"running","max_workers":self._service().settings.max_workers}
+        if name == "agentforge_pause":
+            self._service().pause(); return {"queue":"paused"}
+        if name == "agentforge_stop":
+            self._service().stop(); self.agent=None; return {"queue":"stopped"}
+        if name == "agentforge_logs":
+            return {"logs":service().store.logs(args.get("task_id"))}
+        if name == "agentforge_review":
+            svc=service();svc.store.record_review(args["task_id"],accepted=args["accepted"],rework=args["rework"])
+            return {"model_performance":svc.store.model_stats()}
+        raise ValueError("Unknown AgentForge tool")
+
+    def _service(self):
+        if self.agent is None:
+            self.agent = service()
+        return self.agent
+
+
+def main():
+    if is_worker_process():
+        sys.stderr.write("AgentForge MCP is disabled inside OpenCode worker processes.\n")
+        raise SystemExit(78)
+    server = Server()
+    for raw in sys.stdin:
+        request=None
+        try:
+            request = json.loads(raw)
+            method = request.get("method")
+            ident = request.get("id")
+            if method == "notifications/initialized" or ident is None:
+                continue
+            if method == "initialize":
+                result = {"protocolVersion":request.get("params",{}).get("protocolVersion","2024-11-05"),"capabilities":{"tools":{}},"serverInfo":{"name":"agentforge","version":"0.1.0"}}
+            elif method == "ping":
+                result = {}
+            elif method == "tools/list":
+                result = {"tools":TOOLS}
+            elif method == "tools/call":
+                params = request.get("params",{})
+                value = server.call(params["name"],params.get("arguments",{}))
+                result = {"content":[{"type":"text","text":json.dumps(value,ensure_ascii=False)}],"isError":False}
+            else:
+                raise ValueError("Unsupported MCP method: " + str(method))
+            response = {"jsonrpc":"2.0","id":ident,"result":result}
+        except Exception as exc:
+            response = {"jsonrpc":"2.0","id":request.get("id") if request else None,"error":{"code":-32000,"message":str(exc)}}
+        sys.stdout.write(json.dumps(response,ensure_ascii=False)+"\n")
+        sys.stdout.flush()
+
+
+if __name__ == "__main__":
+    main()
