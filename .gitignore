@@ -10,3 +10,5 @@ auth.json
 secrets.json
 *.pem
 *.key
+
+/workspace/

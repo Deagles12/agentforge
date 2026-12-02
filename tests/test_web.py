@@ -74,13 +74,14 @@ class WebTests(unittest.TestCase):
         self.assertEqual(json.loads(body)[0]["message"], "Worker finished")
         agent.store.logs.assert_called_once_with("job1", limit=80)
 
-    def test_folder_picker_is_local_and_returns_selection(self):
+
+    def test_run_uses_server_workspace_and_requires_consent(self):
         headers = {"X-AgentForge": "dashboard", "Content-Type": "application/json"}
-        with patch("agentforge.web.browse_folder", return_value=r"D:\Projects\Example") as picker:
-            self.assertEqual(self.request("POST", "/api/browse", "{}", **headers)[0], 403)
-            picker.assert_not_called()
-            origin = f"http://127.0.0.1:{self.server.server_port}"
-            status, body = self.request("POST", "/api/browse", "{}", Origin=origin, **headers)
-            self.assertEqual(status, 200)
-            self.assertEqual(json.loads(body)["path"], r"D:\Projects\Example")
-            picker.assert_called_once_with()
+        origin = f"http://127.0.0.1:{self.server.server_port}"
+        with patch.object(self.dashboard, "start_run") as start:
+            payload = json.dumps({"task": "Example", "project": "D:/unrelated"})
+            self.assertEqual(self.request("POST", "/api/run", payload, Origin=origin, **headers)[0], 400)
+            start.assert_not_called()
+            payload = json.dumps({"task": "Example", "approved": True, "project": "D:/unrelated"})
+            self.assertEqual(self.request("POST", "/api/run", payload, Origin=origin, **headers)[0], 200)
+            start.assert_called_once_with("Example")

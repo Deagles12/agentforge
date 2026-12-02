@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from collections import deque
 
 from .config import validate_workspace
@@ -38,10 +39,14 @@ class Run:
         self.lines = deque(maxlen=80)
         self.process = None
         self.cancel = threading.Event()
+        self.started_at = None
+        self.ended_at = None
+        self.usage = None
 
     def snapshot(self):
         with self.lock:
-            return {"state": self.state, "log": list(self.lines)}
+            return {"state": self.state, "log": list(self.lines), "started_at": self.started_at,
+                    "ended_at": self.ended_at, "usage": self.usage}
 
     def note(self, line):
         with self.lock:
@@ -62,7 +67,11 @@ class Run:
             if self.state in ("starting", "running", "stopping"):
                 raise ValueError("A Codex session is already active.")
             self.state = "starting"
+            self.started_at = time.time()
+            self.ended_at = None
+            self.usage = None
             self.lines.clear()
+            self.lines.append("Перевірка авторизації Codex…")
             self.cancel.clear()
         threading.Thread(target=self._run, args=(codex, root, task), daemon=True).start()
         return root
@@ -102,6 +111,7 @@ class Run:
                     stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
                 proc = self.process
                 self.state = "running"
+                self.lines.append("Codex запущено. Очікування плану та воркерів…")
             proc.stdin.write(GUIDE + task)
             proc.stdin.close()
             for line in proc.stdout:
@@ -116,6 +126,9 @@ class Run:
                     self.note(item.get("text", ""))
                 elif kind == "item.completed" and item.get("type") == "mcp_tool_call":
                     self.note("MCP: " + str(item.get("tool", "")) + " " + str(item.get("status", "")))
+                elif kind == "turn.completed" and isinstance(event.get("usage"), dict):
+                    with self.lock:
+                        self.usage = {key: event["usage"].get(key) for key in ("input_tokens", "cached_input_tokens", "output_tokens")}
                 elif kind in ("turn.failed", "error"):
                     self.note(event.get("message") or event.get("error") or kind)
             code = proc.wait()
@@ -126,6 +139,7 @@ class Run:
         finally:
             with self.lock:
                 self.process = None
+                self.ended_at = time.time()
                 self.state = "cancelled" if self.cancel.is_set() else outcome
 
     def stop(self):
