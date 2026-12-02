@@ -4,7 +4,6 @@ import argparse
 import json
 from pathlib import Path
 
-from .gui import main as gui_main
 from .providers import discover_models
 from .runtime import get_project, service, set_project
 
@@ -22,7 +21,9 @@ def main():
     project=sub.add_parser("project",help="Select a local Git project");project.add_argument("path",type=Path)
     enqueue=sub.add_parser("enqueue",help="Add a worker task");enqueue.add_argument("title");enqueue.add_argument("prompt");enqueue.add_argument("--project",type=Path)
     args=parser.parse_args()
-    if args.command=="gui":gui_main();return
+    if args.command=="gui":
+        from .gui import main as gui_main
+        gui_main();return
     if args.command=="web":
         from .web import serve
         serve(args.project,port=args.port,open_browser=not args.no_open)

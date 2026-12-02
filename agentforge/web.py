@@ -12,6 +12,7 @@ from .runtime import get_project, service, set_project
 from .credentials import read_key, save_key, redact
 from .runner import Run
 import shutil
+import subprocess
 
 ASSETS = Path(__file__).with_name("web_assets")
 
@@ -176,12 +177,23 @@ def handler(dashboard: Dashboard):
 
 
 def serve(project: Path | None = None, *, port: int = 8765, open_browser: bool = True) -> None:
-    dashboard = Dashboard(project if project is not None else get_project())
+    if project is not None:
+        dashboard = Dashboard(project)
+    else:
+        try:
+            dashboard = Dashboard(get_project())
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            print("Saved project is unavailable; select a project in the dashboard.", flush=True)
+            dashboard = Dashboard()
     with ThreadingHTTPServer(("127.0.0.1", port), handler(dashboard)) as http:
         url = f"http://127.0.0.1:{http.server_port}/"
         print(f"AgentForge dashboard: {url}", flush=True)
         if open_browser:
-            webbrowser.open(url)
+            try:
+                if not webbrowser.open(url):
+                    print("Open the URL above in your browser.", flush=True)
+            except (OSError, webbrowser.Error):
+                print("Open the URL above in your browser.", flush=True)
         try:
             http.serve_forever()
         except KeyboardInterrupt:
