@@ -4,7 +4,7 @@ import socket
 import json
 import threading
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from agentforge.web import Dashboard, handler
 
@@ -30,10 +30,10 @@ class WebTests(unittest.TestCase):
         self.addCleanup(self.loop.join)
         self.addCleanup(self.server.shutdown)
 
-    def request(self, method, path, **headers):
+    def request(self, method, path, body=None, **headers):
         conn = HTTPConnection("127.0.0.1", self.server.server_port, timeout=3)
         try:
-            conn.request(method, path, headers=headers)
+            conn.request(method, path, body=body, headers=headers)
             response = conn.getresponse()
             return response.status, response.read()
         finally:
@@ -73,3 +73,14 @@ class WebTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body)[0]["message"], "Worker finished")
         agent.store.logs.assert_called_once_with("job1", limit=80)
+
+    def test_folder_picker_is_local_and_returns_selection(self):
+        headers = {"X-AgentForge": "dashboard", "Content-Type": "application/json"}
+        with patch("agentforge.web.browse_folder", return_value=r"D:\Projects\Example") as picker:
+            self.assertEqual(self.request("POST", "/api/browse", "{}", **headers)[0], 403)
+            picker.assert_not_called()
+            origin = f"http://127.0.0.1:{self.server.server_port}"
+            status, body = self.request("POST", "/api/browse", "{}", Origin=origin, **headers)
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(body)["path"], r"D:\Projects\Example")
+            picker.assert_called_once_with()

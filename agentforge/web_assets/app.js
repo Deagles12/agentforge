@@ -186,7 +186,7 @@ function controls() {
     !setup?.codex_installed || !setup?.opencode_installed || !$('run-project').value.trim() ||
     !$('run-task').value.trim() || !$('approve-provider').checked;
   $('run-stop').disabled = busy || !activeRun();
-  for (const id of ['run-project','run-task','approve-provider','api-key','save-key']) $(id).disabled = busy || activeRun();
+  for (const id of ['run-project','run-task','approve-provider','api-key','save-key','browse-project']) $(id).disabled = busy || activeRun();
 }
 async function loadSetup() {
   try {
@@ -224,6 +224,12 @@ $('save-key').addEventListener('click', () => perform(async () => {
   $('api-key').value = '';
   $('run-notice').textContent = 'Ключ перевірено та збережено.';
   await loadSetup();
+}));
+$('browse-project').addEventListener('click', () => perform(async () => {
+  $('run-notice').textContent = 'Вибери папку у вікні провідника Windows.';
+  const result = await post('/api/browse', {});
+  if (result.path) $('run-project').value = result.path;
+  $('run-notice').textContent = '';
 }));
 $('run-start').addEventListener('click', () => perform(async () => {
   if (!$('approve-provider').checked) return;

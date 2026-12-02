@@ -21,7 +21,11 @@
     </div>
     <p class="hint">Один раз для кожного ПК. Ключ зберігається у Windows Credential Manager.</p>
     <label for="run-project">Папка Git-проєкту</label>
-    <input id="run-project" type="text" placeholder="D:\git\my-project" spellcheck="false">
+    <div class="project-row">
+      <input id="run-project" type="text" placeholder="Вибери папку або встав повний шлях" spellcheck="false">
+      <button type="button" id="browse-project">Огляд…</button>
+    </div>
+    <p class="hint">Вибери кореневу папку проєкту у провіднику Windows. Не потрібно вводити шлях вручну.</p>
     <label for="run-task">Що потрібно зробити?</label>
     <textarea id="run-task" rows="4" maxlength="24000" placeholder="Опиши завдання для Codex…"></textarea>
     <label class="consent"><input type="checkbox" id="approve-provider"> Дозволяю передавати потрібний код цього проєкту безкоштовним моделям OpenRouter.</label>

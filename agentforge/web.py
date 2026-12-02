@@ -11,6 +11,7 @@ import webbrowser
 from .runtime import get_project, service, set_project
 from .credentials import read_key, save_key, redact
 from .runner import Run
+from .folder_picker import browse_folder, resolve_project
 import shutil
 import subprocess
 
@@ -35,7 +36,7 @@ class Dashboard:
                 raise ValueError("A session is already active.")
             if self.agent and self.agent.store.get_control("queue", "stopped") == "running":
                 raise ValueError("Stop the existing queue before starting a new session.")
-            root = set_project(project)
+            root = set_project(resolve_project(project))
             agent = service(root)
             self.run.start(str(root), task)
             self.project, self.agent = root, agent
@@ -132,7 +133,7 @@ def handler(dashboard: Dashboard):
             if not self.origin_allowed() or self.headers.get("X-AgentForge") != "dashboard":
                 self.json(403, {"error": "Local dashboard requests only."})
                 return
-            if self.path in {"/api/key", "/api/run", "/api/run/stop"}:
+            if self.path in {"/api/key", "/api/run", "/api/run/stop", "/api/browse"}:
                 if self.headers.get("Origin") != "http://" + self.headers["Host"]:
                     self.json(403, {"error": "Local dashboard origin required."})
                     return
@@ -143,6 +144,9 @@ def handler(dashboard: Dashboard):
                     data = json.loads(self.rfile.read(size))
                     if not isinstance(data, dict):
                         raise ValueError("Invalid request.")
+                    if self.path == "/api/browse":
+                        self.json(200, {"path": browse_folder()})
+                        return
                     if self.path == "/api/key":
                         if not isinstance(data.get("key"), str):
                             raise ValueError("Invalid key.")

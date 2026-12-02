@@ -84,3 +84,5 @@ pre { margin: 8px 0 0; max-height: 300px; overflow: auto; padding: 8px 10px; bac
 #run-notice { margin-top: 6px; }
 .launch .consent { display: flex; align-items: baseline; gap: 8px; font-weight: 400; font-size: 14px; color: var(--muted); }
 #run-log { max-height: 240px; }
+
+.project-row { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px; margin-bottom: 5px; }
