@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import subprocess
+import os
 from dataclasses import dataclass
 
-from .config import Settings
+from .config import Settings, worker_environment
+from .credentials import read_key, redact, CredentialError
 
 
 @dataclass(frozen=True)
@@ -22,18 +24,24 @@ def parse_opencode_models(output: str) -> list[Model]:
         if not value or "/" not in value or value.startswith("Error"):
             continue
         provider, name = value.split("/", 1)
-        free = provider.casefold() == "opencode" or name.casefold().endswith(":free") or name.casefold().endswith("-free")
+        free = name.casefold().endswith(":free") or (provider.casefold() == "opencode" and name.casefold().endswith("-free"))
         models.append(Model(provider, value, free))
     return models
 
 
 def discover_models(command: str = "opencode", timeout: int = 20) -> tuple[list[Model], str | None]:
     try:
-        result = subprocess.run([command, "models"], capture_output=True, text=True, timeout=timeout)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return [], str(exc)
+        env = worker_environment()
+        key = read_key()
+        if key:
+            env["OPENROUTER_API_KEY"] = key
+        result = subprocess.run([command, "models"], capture_output=True, text=True, timeout=timeout, env=env)
+    except (OSError, subprocess.TimeoutExpired, CredentialError) as exc:
+        return [], redact(exc)
     models = parse_opencode_models(result.stdout)
-    error = result.stderr.strip() if result.returncode else None
+    if os.environ.get("AGENTFORGE_OPENROUTER_ONLY") == "1":
+        models = [m for m in models if m.provider == "openrouter" and m.free]
+    error = redact(result.stderr.strip()) if result.returncode else None
     return models, error
 
 

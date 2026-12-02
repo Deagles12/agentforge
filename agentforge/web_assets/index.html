@@ -12,7 +12,25 @@
   <header class="top">
     <div class="identity"><h1>AgentForge</h1><p id="project">Підключення…</p></div>
   </header>
-  <section class="queue-controls" aria-labelledby="controls-title">
+  <section class="launch" aria-labelledby="launch-title">
+    <div class="section-title"><h2 id="launch-title">Нове завдання</h2><span class="hint" id="setup-state">Перевірка…</span></div>
+    <label for="api-key">OpenRouter API-ключ <span id="key-state" class="hint"></span></label>
+    <div class="key-row">
+      <input id="api-key" type="password" placeholder="sk-or-v1-…" autocomplete="off" maxlength="256" spellcheck="false">
+      <button type="button" id="save-key">Зберегти</button>
+    </div>
+    <p class="hint">Один раз для кожного ПК. Ключ зберігається у Windows Credential Manager.</p>
+    <label for="run-project">Папка Git-проєкту</label>
+    <input id="run-project" type="text" placeholder="D:\git\my-project" spellcheck="false">
+    <label for="run-task">Що потрібно зробити?</label>
+    <textarea id="run-task" rows="4" maxlength="24000" placeholder="Опиши завдання для Codex…"></textarea>
+    <label class="consent"><input type="checkbox" id="approve-provider"> Дозволяю передавати потрібний код цього проєкту безкоштовним моделям OpenRouter.</label>
+    <div class="run-actions"><button id="run-start" type="button" disabled>▶ Виконати</button><button id="run-stop" type="button" disabled>■ Зупинити</button><strong id="run-state">Очікування</strong></div>
+    <p class="hint">Codex керує агентами та перевіряє їхні зміни. Платні воркери вимкнені.</p>
+    <p class="hint" role="status" id="run-notice"></p>
+    <pre id="run-log" hidden></pre>
+  </section>
+  <section class="queue-controls" aria-labelledby="controls-title" hidden>
     <h2 id="controls-title">Керування чергою</h2>
     <div class="controls">
       <div class="control">

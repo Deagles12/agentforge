@@ -117,6 +117,7 @@ function render(s) {
   $('cost').textContent = s.usage.cost_usd == null ? '—' : '$' + Number(s.usage.cost_usd).toFixed(4);
   updateControls();
   renderTasks(s);
+  renderRun(s.run);
 }
 
 async function refreshLogs(reset = false) {
@@ -176,5 +177,63 @@ for (const button of buttons) {
     }
   });
 }
+let setup = null;
+let runState = 'idle';
+let busy = false;
+const activeRun = () => ['starting','running','stopping'].includes(runState);
+function controls() {
+  $('run-start').disabled = busy || activeRun() || !setup?.key_saved ||
+    !setup?.codex_installed || !setup?.opencode_installed || !$('run-project').value.trim() ||
+    !$('run-task').value.trim() || !$('approve-provider').checked;
+  $('run-stop').disabled = busy || !activeRun();
+  for (const id of ['run-project','run-task','approve-provider','api-key','save-key']) $(id).disabled = busy || activeRun();
+}
+async function loadSetup() {
+  try {
+    setup = await request('/api/setup');
+    $('setup-state').textContent = setup.codex_installed && setup.opencode_installed ? 'CLI доступні' : 'Встанови Codex та OpenCode CLI';
+    $('key-state').textContent = setup.key_saved ? '· Збережено' : '· Не задано';
+    if (!$('run-project').value) $('run-project').value = setup.project || '';
+  } catch { $('setup-state').textContent = 'Не вдалося перевірити налаштування'; }
+  controls();
+}
+function renderRun(run) {
+  if (!run) return;
+  runState = run.state;
+  $('run-state').textContent = ({idle:'Очікування',starting:'Запуск Codex',running:'Codex працює',stopping:'Зупинка',completed:'Сесію завершено',failed:'Помилка',cancelled:'Зупинено'})[runState] || runState;
+  const log = $('run-log');
+  log.hidden = !run.log.length;
+  log.textContent = run.log.join('\n');
+  controls();
+}
+async function post(path, data) {
+  return request(path, {method:'POST',headers:{'X-AgentForge':'dashboard','Content-Type':'application/json'},body:JSON.stringify(data)});
+}
+async function perform(action) {
+  if (busy) return;
+  busy = true;
+  controls();
+  $('run-notice').textContent = '';
+  try { await action(); }
+  catch (error) { $('run-notice').textContent = error.message; }
+  finally { busy = false; controls(); refresh(); }
+}
+$('save-key').addEventListener('click', () => perform(async () => {
+  if (!$('api-key').value.trim()) throw new Error('Введи ключ OpenRouter.');
+  await post('/api/key',{key:$('api-key').value.trim()});
+  $('api-key').value = '';
+  $('run-notice').textContent = 'Ключ перевірено та збережено.';
+  await loadSetup();
+}));
+$('run-start').addEventListener('click', () => perform(async () => {
+  if (!$('approve-provider').checked) return;
+  await post('/api/run',{project:$('run-project').value,task:$('run-task').value});
+  runState = 'starting';
+}));
+$('run-stop').addEventListener('click', () => perform(async () => {
+  if (confirm('Зупинити поточну сесію Codex та її процеси?')) await post('/api/run/stop',{});
+}));
+for (const id of ['run-project','run-task','approve-provider']) $(id).addEventListener('input',controls);
+loadSetup();
 refresh();
 setInterval(refresh, 1500);

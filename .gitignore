@@ -3,3 +3,10 @@ __pycache__/
 *.py[cod]
 .venv/
 venv/
+.env
+.env.*
+credentials.json
+auth.json
+secrets.json
+*.pem
+*.key

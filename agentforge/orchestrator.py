@@ -12,6 +12,7 @@ from pathlib import Path
 
 from .config import Settings, is_within, validate_workspace, worker_environment
 from .db import Store
+from .credentials import read_key, redact
 from .providers import choose_model, discover_models
 from .routing import rank_models
 
@@ -95,7 +96,7 @@ class AgentForge:
                 context: str = "", files: list[str] | None = None, tests: list[str] | None = None) -> str:
         if not title.strip() or not prompt.strip():
             raise ValueError("Task title and prompt are required")
-        if SECRET_PATTERN.search(prompt) or SECRET_PATTERN.search(context):
+        if SECRET_PATTERN.search(prompt) or SECRET_PATTERN.search(context) or any(redact(v) != v for v in (title, prompt, context)):
             raise ValueError("Worker task contains secret-looking material; remove it before enqueueing")
         safe_files=[]
         for raw in (files or [])[:20]:
@@ -150,8 +151,8 @@ class AgentForge:
                     try:
                         future.result()
                     except Exception as exc:
-                        self.store.update_task(task_id, status="failed", error=str(exc))
-                        self.store.log(task_id, "ERROR", str(exc))
+                        self.store.update_task(task_id, status="failed", error=redact(exc))
+                        self.store.log(task_id, "ERROR", redact(exc))
                 time.sleep(0.2)
             for future in futures:
                 future.cancel()
@@ -203,11 +204,17 @@ class AgentForge:
             self.store.update_task(task["id"],model=model_id,attempts=attempt+1)
             self.store.log(task["id"],"INFO",f"Attempt {attempt+1}/{max_attempts} with {model_id}")
             command=[settings.opencode_command,"run","--pure","--format","json","--dir",str(worktree),"--model",model_id,prompt]
-            process=launch_worker(command,worktree,env)
+            attempt_env = env.copy()
+            if model_id.startswith("openrouter/"):
+                key = read_key()
+                if key:
+                    attempt_env["OPENROUTER_API_KEY"] = key
+            process=launch_worker(command,worktree,attempt_env)
             with self._process_lock:self._processes[task["id"]]=process
             lines=[]
             for line in process.stdout:
-                lines.append(line.rstrip());self.store.log(task["id"],"INFO",line.rstrip())
+                safe_line = redact(line.rstrip())
+                lines.append(safe_line);self.store.log(task["id"],"INFO",safe_line)
             code=process.wait()
             with self._process_lock:self._processes.pop(task["id"],None)
             usage=parse_usage_events(lines)
@@ -228,7 +235,7 @@ class AgentForge:
             if modules:
                 try:
                     result=run_validation(worktree,modules)
-                    output=(result.stdout+"\n"+result.stderr).strip()
+                    output=redact((result.stdout+"\n"+result.stderr).strip())
                     self.store.log(task["id"],"INFO",output or "Host-side unittest validation produced no output")
                     if result.returncode:
                         self.store.record_validation(task["id"],"failed")

@@ -6,6 +6,7 @@ import threading
 from pathlib import Path
 
 from .config import is_worker_process
+from .credentials import redact
 from .providers import discover_models
 from .runtime import get_project, project_settings, service, set_project
 from .routing import recommend_route, rank_models
@@ -99,8 +100,10 @@ def main():
             response = {"jsonrpc":"2.0","id":ident,"result":result}
         except Exception as exc:
             response = {"jsonrpc":"2.0","id":request.get("id") if request else None,"error":{"code":-32000,"message":str(exc)}}
-        sys.stdout.write(json.dumps(response,ensure_ascii=False)+"\n")
+        sys.stdout.write(redact(json.dumps(response,ensure_ascii=False))+"\n")
         sys.stdout.flush()
+    if server.agent:
+        server.agent.stop()
 
 
 if __name__ == "__main__":
