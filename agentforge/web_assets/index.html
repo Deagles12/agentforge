@@ -11,27 +11,41 @@
 <main>
   <header class="top">
     <div class="identity"><h1>AgentForge</h1><p id="project">Підключення…</p></div>
-    <div class="controls" aria-label="Керування чергою">
-      <button data-action="start" disabled>Запустити</button>
-      <button data-action="pause" disabled>Пауза</button>
-      <button data-action="stop" disabled>Стоп</button>
-    </div>
   </header>
+  <section class="queue-controls" aria-labelledby="controls-title">
+    <h2 id="controls-title">Керування чергою</h2>
+    <div class="controls">
+      <div class="control">
+        <button type="button" data-action="start" aria-describedby="start-help" disabled><span class="action-icon" aria-hidden="true">▶</span> Запустити</button>
+        <p class="hint" id="start-help">Запускає або відновлює виконання задач у черзі.</p>
+      </div>
+      <div class="control">
+        <button type="button" data-action="pause" aria-describedby="pause-help" disabled><span class="action-icon pause-icon" aria-hidden="true"></span> Пауза</button>
+        <p class="hint" id="pause-help">Не запускає нові задачі. Активні воркери завершують роботу.</p>
+      </div>
+      <div class="control">
+        <button type="button" data-action="stop" aria-describedby="stop-help" disabled><span class="action-icon stop-icon" aria-hidden="true"></span> Зупинити</button>
+        <p class="hint" id="stop-help">Зупиняє чергу та воркерів, запущених цією панеллю.</p>
+      </div>
+    </div>
+  </section>
   <div class="overview" aria-label="Стан черги">
-    <span class="state" id="queue">Підключення…</span>
-    <span>Воркери <strong id="workers">—</strong></span>
-    <span>Токени <strong id="tokens" title="Вхід із кешем / вихід">—</strong></span>
-    <span>Витрати <strong id="cost">—</strong></span>
+    <div class="metric"><span>Стан черги</span><strong class="state" id="queue">Підключення…</strong></div>
+    <div class="metric"><span>Воркери</span><strong id="workers">—</strong><small>Активні / максимум</small></div>
+    <div class="metric"><span>Токени</span><strong id="tokens" title="Вхід із кешем / вихід">—</strong><small>Вхід із кешем / вихід</small></div>
+    <div class="metric"><span>Витрати</span><strong id="cost">—</strong><small>За даними провайдера</small></div>
   </div>
   <p id="notice" role="status" hidden></p>
   <section class="jobs" aria-labelledby="jobs-title">
     <div class="section-title"><h2 id="jobs-title">Задачі</h2><span id="task-count"></span></div>
-    <ul id="tasks" class="tasks"></ul>
+    <p class="hint section-hint" id="tasks-help">Натисни на задачу, щоб відкрити журнал її виконання.</p>
+    <ul id="tasks" class="tasks" aria-describedby="tasks-help"></ul>
   </section>
   <details id="journal">
-    <summary><span id="log-title">Лог черги</span><span class="chevron" aria-hidden="true"></span></summary>
+    <summary aria-describedby="journal-help"><span id="log-title">Лог черги</span><span class="chevron" aria-hidden="true"></span></summary>
     <pre id="logs">Завантаження…</pre>
   </details>
+  <p class="hint journal-hint" id="journal-help">Показує повідомлення воркерів, перебіг виконання та помилки.</p>
 </main>
 </body>
 </html>
