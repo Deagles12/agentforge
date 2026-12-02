@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import shutil
 import subprocess
 import os
+from pathlib import Path
 from dataclasses import dataclass
 
 from .config import Settings, worker_environment
@@ -29,19 +31,35 @@ def parse_opencode_models(output: str) -> list[Model]:
     return models
 
 
+def resolve_opencode(command: str, path: str | None = None) -> str:
+    executable = shutil.which(command, path=path)
+    if executable is None:
+        raise FileNotFoundError(f"OpenCode executable not found: {command}")
+    if os.name == "nt" and Path(executable).suffix.lower() in {".cmd", ".bat"}:
+        # The npm launcher forwards arguments through cmd.exe. Use its binary
+        # directly so the task prompt is passed as data, including shell metacharacters.
+        native = Path(executable).parent / "node_modules" / "@opencode" / "cli" / "bin" / "opencode.exe"
+        if not native.is_file():
+            raise FileNotFoundError("Configure OpenCode with the path to opencode.exe.")
+        return str(native)
+    return executable
+
+
 def discover_models(command: str = "opencode", timeout: int = 20) -> tuple[list[Model], str | None]:
     try:
         env = worker_environment()
         key = read_key()
         if key:
             env["OPENROUTER_API_KEY"] = key
-        result = subprocess.run([command, "models"], capture_output=True, text=True, timeout=timeout, env=env)
+        executable = resolve_opencode(command, env.get("PATH"))
+        result = subprocess.run([executable, "models"], capture_output=True, encoding="utf-8",
+                                errors="replace", timeout=timeout, env=env)
     except (OSError, subprocess.TimeoutExpired, CredentialError) as exc:
         return [], redact(exc)
     models = parse_opencode_models(result.stdout)
     if os.environ.get("AGENTFORGE_OPENROUTER_ONLY") == "1":
         models = [m for m in models if m.provider == "openrouter" and m.free]
-    error = redact(result.stderr.strip()) if result.returncode else None
+    error = redact(result.stderr.strip() or f"OpenCode exited with status {result.returncode}") if result.returncode else None
     return models, error
 
 

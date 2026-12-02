@@ -96,17 +96,22 @@ class Run:
             q = lambda value: json.dumps(str(value), ensure_ascii=False)
             options = ["-c", 'model_provider="openai"',
                        "-c", "mcp_servers.agentforge.command=" + q(sys.executable),
-                       "-c", 'mcp_servers.agentforge.args=["-m","agentforge.cli","mcp"]',
+                       "-c", 'mcp_servers.agentforge.args=["-X","utf8","-m","agentforge.cli","mcp"]',
+                       "-c", "mcp_servers.agentforge.cwd=" + q(root),
                        "-c", "mcp_servers.agentforge.env.PYTHONPATH=" + q(env["PYTHONPATH"]),
                        "-c", "mcp_servers.agentforge.env.AGENTFORGE_PROJECT=" + q(root),
                        "-c", 'mcp_servers.agentforge.env.AGENTFORGE_OPENROUTER_ONLY="1"',
-                       "-c", "mcp_servers.agentforge.enabled=true"]
+                       "-c", "mcp_servers.agentforge.enabled=true",
+                       "-c", "mcp_servers.agentforge.required=true",
+                       "-c", 'mcp_servers.agentforge.default_tools_approval_mode="approve"']
+            command = [codex, *options, "-a", "never", "exec", "--ignore-user-config",
+                       "--json", "--sandbox", "workspace-write"]
             with self.lock:
                 if self.cancel.is_set():
                     outcome = "cancelled"
                     return
                 self.process = subprocess.Popen(
-                    [codex, *options, "-a", "never", "exec", "--json", "--sandbox", "workspace-write", "-"],
+                    [*command, "-"],
                     cwd=root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
                 proc = self.process
@@ -125,7 +130,13 @@ class Run:
                 if kind == "item.completed" and item.get("type") == "agent_message":
                     self.note(item.get("text", ""))
                 elif kind == "item.completed" and item.get("type") == "mcp_tool_call":
-                    self.note("MCP: " + str(item.get("tool", "")) + " " + str(item.get("status", "")))
+                    status = item.get("status", "")
+                    self.note(f"MCP: {item.get('tool', '')} {status}")
+                    if status == "failed":
+                        error = item.get("error")
+                        detail = error.get("message") if isinstance(error, dict) else error
+                        if detail:
+                            self.note(f"MCP error: {detail}")
                 elif kind == "turn.completed" and isinstance(event.get("usage"), dict):
                     with self.lock:
                         self.usage = {key: event["usage"].get(key) for key in ("input_tokens", "cached_input_tokens", "output_tokens")}

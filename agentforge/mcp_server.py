@@ -90,17 +90,18 @@ def main():
             elif method == "ping":
                 result = {}
             elif method == "tools/list":
-                result = {"tools":TOOLS}
+                result = {"tools": TOOLS}
             elif method == "tools/call":
                 params = request.get("params",{})
-                value = server.call(params["name"],params.get("arguments",{}))
-                result = {"content":[{"type":"text","text":json.dumps(value,ensure_ascii=False)}],"isError":False}
+                name = params["name"]
+                value = server.call(name,params.get("arguments",{}))
+                result = {"content":[{"type":"text","text":json.dumps(value,ensure_ascii=False)}],"isError":bool(name == "agentforge_models" and value.get("error"))}
             else:
                 raise ValueError("Unsupported MCP method: " + str(method))
             response = {"jsonrpc":"2.0","id":ident,"result":result}
         except Exception as exc:
             response = {"jsonrpc":"2.0","id":request.get("id") if request else None,"error":{"code":-32000,"message":str(exc)}}
-        sys.stdout.write(redact(json.dumps(response,ensure_ascii=False))+"\n")
+        sys.stdout.write(redact(json.dumps(response))+"\n")
         sys.stdout.flush()
     if server.agent:
         server.agent.stop()

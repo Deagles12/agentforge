@@ -5,6 +5,7 @@ import sqlite3
 import time
 import uuid
 from pathlib import Path
+from contextlib import contextmanager
 
 
 class Store:
@@ -45,10 +46,15 @@ class Store:
             for name,definition in migrations.items():
                 if name not in columns:db.execute(f"ALTER TABLE tasks ADD COLUMN {name} {definition}")
 
+    @contextmanager
     def connect(self):
         db = sqlite3.connect(self.path, timeout=10)
         db.row_factory = sqlite3.Row
-        return db
+        try:
+            with db:
+                yield db
+        finally:
+            db.close()
 
     def add_task(self, title: str, prompt: str, depends_on: list[str] | None = None,
                  context: str = "", files: list[str] | None = None, tests: list[str] | None = None) -> str:

@@ -13,7 +13,7 @@ from pathlib import Path
 from .config import Settings, is_within, validate_workspace, worker_environment
 from .db import Store
 from .credentials import read_key, redact
-from .providers import choose_model, discover_models
+from .providers import choose_model, discover_models, resolve_opencode
 from .routing import rank_models
 
 SECRET_PATTERN=re.compile(r"(?is)(?:-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:api[_-]?key|access[_-]?token|client[_-]?secret|password)\s*[:=]\s*[^\s,;]{8,}|\bBearer\s+[A-Za-z0-9._~+/-]{16,}|\b(?:sk-[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,})\b)")
@@ -158,7 +158,12 @@ class AgentForge:
                 future.cancel()
 
     def _run_task(self, task: dict) -> None:
-        models, discovery_error = discover_models(self.settings.opencode_command)
+        env = worker_environment()
+        executable = resolve_opencode(self.settings.opencode_command, env.get("PATH"))
+        help_result = subprocess.run([executable, "run", "--help"], env=env, capture_output=True,
+                                     encoding="utf-8", errors="replace", timeout=10, check=True)
+        isolation_flags = [flag for flag in ("--standalone", "--pure") if flag in help_result.stdout]
+        models, discovery_error = discover_models(executable)
         if not models:
             raise RuntimeError(discovery_error or "OpenCode returned no models")
         settings=self.settings
@@ -196,14 +201,13 @@ class AgentForge:
             ("\n\nRelevant context (concise):\n"+task["context"] if task.get("context") else "")+
             ("\n\nFiles in scope:\n"+"\n".join("- "+p for p in json.loads(task.get("files_json") or "[]")) if task.get("files_json") else "")
         )
-        env = worker_environment()
         total_in=total_out=0; known_in=known_out=False; total_cost=0.0; known_cost=False; last_error=None
         max_attempts=1+settings.retries
         for attempt in range(max_attempts):
             model_id=candidates[attempt % len(candidates)]
             self.store.update_task(task["id"],model=model_id,attempts=attempt+1)
             self.store.log(task["id"],"INFO",f"Attempt {attempt+1}/{max_attempts} with {model_id}")
-            command=[settings.opencode_command,"run","--pure","--format","json","--dir",str(worktree),"--model",model_id,prompt]
+            command = [executable, "run", *isolation_flags, "--format", "json", "--model", model_id, "--", prompt]
             attempt_env = env.copy()
             if model_id.startswith("openrouter/"):
                 key = read_key()

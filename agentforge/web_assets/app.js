@@ -109,39 +109,7 @@ function render(s){
   const short=value=>value==null?'—':Intl.NumberFormat('en',{notation:'compact',maximumFractionDigits:1}).format(value);
   $('tokens').textContent=input==null&&output==null?'—':short((input??0)+(output??0));
   $('tokens').title='Вхід із кешем: '+num(input)+' / вихід: '+num(output);
-  $('cost').textContent=s.usage?.cost_usd==null?'—':'
-  $('codex-usage').textContent=run.usage?'Токени Codex: '+num(run.usage.input_tokens)+' / '+num(run.usage.output_tokens):'Токени Codex: —';
-  logText($('run-log'),run.log.length?run.log.join('\n'):'Тут з’являться повідомлення керівника.');
-  updateElapsed();renderTasks(rows);controls();
-}
-async function refresh(){
-  if(refreshing)return;refreshing=true;
-  try{
-    const data=await request('/api/status');connected=true;signal($('connection'),'Онлайн','good');notice('notice');render(data);
-    if($('journal').open)refreshLogs();
-  }catch{connected=false;signal($('connection'),'Немає з’єднання','bad');notice('notice','Не вдалося з’єднатися з AgentForge. Перевір, чи запущена програма.');controls();}
-  finally{refreshing=false;}
-}
-async function perform(fn,id='run-notice'){
-  if(busy)return;busy=true;controls();notice(id);
-  try{await fn();}catch(error){notice(id,error.message);}
-  finally{busy=false;controls();refresh();}
-}
-$('save-key').addEventListener('click',()=>perform(async()=>{
-  const key=$('api-key').value.trim();if(!key)throw new Error('Введи ключ OpenRouter.');
-  await post('/api/key',{key});$('api-key').value='';await loadSetup();$('setup-notice').textContent='Ключ перевірено та збережено.';
-},'setup-notice'));
-$('open-workspace').addEventListener('click',()=>perform(()=>post('/api/workspace/open',{})));
-$('run-start').addEventListener('click',()=>perform(async()=>{
-  if(!$('approve-provider').checked)return;
-  await post('/api/run',{task:$('run-task').value,approved:true});
-  await refresh();
-}));
-$('run-stop').addEventListener('click',()=>perform(async()=>{if(confirm('Зупинити поточну сесію?'))await post('/api/run/stop',{});}));
-for(const id of ['run-task','approve-provider'])$(id).addEventListener('input',controls);
-$('journal').addEventListener('toggle',()=>{if(!$('journal').open)selected=null;syncJournal();refreshLogs();});
-loadSetup();refresh();setInterval(refresh,1500);setInterval(updateElapsed,1000);
-+Number(s.usage.cost_usd).toFixed(s.usage.cost_usd>0&&s.usage.cost_usd<0.01?4:2);
+  $('cost').textContent=s.usage?.cost_usd==null?'—':'$'+Number(s.usage.cost_usd).toFixed(s.usage.cost_usd>0&&s.usage.cost_usd<0.01?4:2);
   $('codex-usage').textContent=run.usage?'Токени Codex: '+num(run.usage.input_tokens)+' / '+num(run.usage.output_tokens):'Токени Codex: —';
   logText($('run-log'),run.log.length?run.log.join('\n'):'Тут з’являться повідомлення керівника.');
   updateElapsed();renderTasks(rows);controls();
