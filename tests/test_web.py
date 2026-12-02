@@ -1,5 +1,6 @@
 from http.client import HTTPConnection
-from http.server import HTTPServer
+from http.server import ThreadingHTTPServer
+import socket
 import json
 import threading
 import unittest
@@ -8,10 +9,21 @@ from unittest.mock import Mock
 from agentforge.web import Dashboard, handler
 
 
+class ObservedServer(ThreadingHTTPServer):
+    def __init__(self, *args):
+        self.accepted = threading.Event()
+        super().__init__(*args)
+
+    def get_request(self):
+        request = super().get_request()
+        self.accepted.set()
+        return request
+
+
 class WebTests(unittest.TestCase):
     def setUp(self):
         self.dashboard = Dashboard()
-        self.server = HTTPServer(("127.0.0.1", 0), handler(self.dashboard))
+        self.server = ObservedServer(("127.0.0.1", 0), handler(self.dashboard))
         self.loop = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01})
         self.loop.start()
         self.addCleanup(self.server.server_close)
@@ -36,6 +48,11 @@ class WebTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body)["queue"], "unselected")
         self.assertEqual(self.request("GET", "/../../pyproject.toml")[0], 404)
+
+    def test_idle_connection_does_not_block_status(self):
+        with socket.create_connection(("127.0.0.1", self.server.server_port), timeout=2):
+            self.assertTrue(self.server.accepted.wait(2))
+            self.assertEqual(self.request("GET", "/api/status")[0], 200)
 
     def test_foreign_host_origin_and_missing_header_are_rejected(self):
         self.dashboard.control = Mock()

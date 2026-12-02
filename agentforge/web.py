@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import json
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Lock
 from urllib.parse import parse_qs, urlsplit
 import webbrowser
 
@@ -14,6 +15,7 @@ ASSETS = Path(__file__).with_name("web_assets")
 
 class Dashboard:
     def __init__(self, project: Path | None = None):
+        self.control_lock = Lock()
         self.project = project
         self.agent = service(project) if project is not None else None
 
@@ -38,6 +40,10 @@ class Dashboard:
                 for row in reversed(self.agent.store.logs(task_id, limit=80))]
 
     def control(self, action: str) -> None:
+        with self.control_lock:
+            self._control(action)
+
+    def _control(self, action: str) -> None:
         if self.agent is None:
             raise ValueError("Select a Git project before controlling the queue.")
         if action == "start":
@@ -52,6 +58,8 @@ class Dashboard:
 
 def handler(dashboard: Dashboard):
     class Handler(BaseHTTPRequestHandler):
+        timeout = 8  # Idle browser preconnections must not hold a handler forever.
+
         def log_message(self, *_args):
             pass
 
@@ -117,7 +125,7 @@ def handler(dashboard: Dashboard):
 
 def serve(project: Path | None = None, *, port: int = 8765, open_browser: bool = True) -> None:
     dashboard = Dashboard(project if project is not None else get_project())
-    with HTTPServer(("127.0.0.1", port), handler(dashboard)) as http:
+    with ThreadingHTTPServer(("127.0.0.1", port), handler(dashboard)) as http:
         url = f"http://127.0.0.1:{http.server_port}/"
         print(f"AgentForge dashboard: {url}", flush=True)
         if open_browser:
