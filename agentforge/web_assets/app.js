@@ -32,8 +32,8 @@ function controls() {
 async function loadSetup() {
   try {
     setup=await request('/api/setup');
-    const checks=[['codex-check',setup.codex_installed,'Codex CLI'],['opencode-check',setup.opencode_installed,'OpenCode CLI'],['key-state',setup.key_saved,'OpenRouter ключ'],['git-check',setup.workspace_ready,'Workspace']];
-    for(const [id,ok,label] of checks) signal($(id),label+(ok?' · готово':' · не готово'),ok?'good':'warn');
+    const checks=[['codex-check',setup.codex_installed,'Codex'],['opencode-check',setup.opencode_installed,'OpenCode'],['key-state',setup.key_saved,'OpenRouter'],['git-check',setup.workspace_ready,'Git']];
+    for(const [id,ok,label] of checks) { signal($(id),label,ok?'good':'warn'); $(id).title=label+(ok?' · готово':' · не готово'); $(id).setAttribute('aria-label',$(id).title); }
     const ready=checks.every(x=>x[1]);
     signal($('setup-state'),ready?'Готово':'Потрібне налаштування',ready?'good':'warn');
     if(!ready) $('settings').open=true;
@@ -65,7 +65,7 @@ function renderTasks(rows) {
     const title=document.createElement('strong');title.textContent=row.title;
     const status=document.createElement('span');status.className='signal';signal(status,...(taskLabels[row.status]||[row.status,'wait']));
     const model=document.createElement('span');model.className='hint';model.textContent=row.model||'Модель ще не обрана';
-    const check=document.createElement('span');check.className='hint';check.textContent=row.reviewed?(row.accepted?'Рев’ю: прийнято':'Рев’ю: відхилено'):({passed:'Тести: пройшли',failed:'Тести: помилка'})[row.validation_status]||'Рев’ю: не проведено';
+    const check=document.createElement('span');check.className='hint review';check.textContent=row.reviewed?(row.accepted?'Рев’ю: прийнято':'Рев’ю: відхилено'):({passed:'Тести: пройшли',failed:'Тести: помилка'})[row.validation_status]||'Рев’ю: не проведено';
     const details=document.createElement('span');details.className='detail hint';details.textContent='Токени '+num(row.input_tokens)+' / '+num(row.output_tokens)+' · '+money(row.cost_usd)+' · Спроб: '+num(row.attempts);
     if(row.error){details.textContent+=' · '+row.error;}
     button.append(title,status,model,check,details);button.addEventListener('click',()=>chooseTask(row.id));li.append(button);list.append(li);
@@ -105,8 +105,11 @@ function render(s){
   $('completed').textContent=s.project?finished+' / '+total:'—';
   $('task-count').textContent='Завершені / усі';
   $('task-summary').textContent=queued+' у черзі · '+(s.active||0)+' активних · '+failed+' помилок';
-  $('tokens').textContent=num(s.usage?.input_tokens)+' / '+num(s.usage?.output_tokens);
-  $('cost').textContent=money(s.usage?.cost_usd);
+  const input=s.usage?.input_tokens,output=s.usage?.output_tokens;
+  const short=value=>value==null?'—':Intl.NumberFormat('en',{notation:'compact',maximumFractionDigits:1}).format(value);
+  $('tokens').textContent=input==null&&output==null?'—':short((input??0)+(output??0));
+  $('tokens').title='Вхід із кешем: '+num(input)+' / вихід: '+num(output);
+  $('cost').textContent=s.usage?.cost_usd==null?'—':'
   $('codex-usage').textContent=run.usage?'Токени Codex: '+num(run.usage.input_tokens)+' / '+num(run.usage.output_tokens):'Токени Codex: —';
   logText($('run-log'),run.log.length?run.log.join('\n'):'Тут з’являться повідомлення керівника.');
   updateElapsed();renderTasks(rows);controls();
@@ -114,7 +117,39 @@ function render(s){
 async function refresh(){
   if(refreshing)return;refreshing=true;
   try{
-    const data=await request('/api/status');connected=true;signal($('connection'),'З’єднання є','good');notice('notice');render(data);
+    const data=await request('/api/status');connected=true;signal($('connection'),'Онлайн','good');notice('notice');render(data);
+    if($('journal').open)refreshLogs();
+  }catch{connected=false;signal($('connection'),'Немає з’єднання','bad');notice('notice','Не вдалося з’єднатися з AgentForge. Перевір, чи запущена програма.');controls();}
+  finally{refreshing=false;}
+}
+async function perform(fn,id='run-notice'){
+  if(busy)return;busy=true;controls();notice(id);
+  try{await fn();}catch(error){notice(id,error.message);}
+  finally{busy=false;controls();refresh();}
+}
+$('save-key').addEventListener('click',()=>perform(async()=>{
+  const key=$('api-key').value.trim();if(!key)throw new Error('Введи ключ OpenRouter.');
+  await post('/api/key',{key});$('api-key').value='';await loadSetup();$('setup-notice').textContent='Ключ перевірено та збережено.';
+},'setup-notice'));
+$('open-workspace').addEventListener('click',()=>perform(()=>post('/api/workspace/open',{})));
+$('run-start').addEventListener('click',()=>perform(async()=>{
+  if(!$('approve-provider').checked)return;
+  await post('/api/run',{task:$('run-task').value,approved:true});
+  await refresh();
+}));
+$('run-stop').addEventListener('click',()=>perform(async()=>{if(confirm('Зупинити поточну сесію?'))await post('/api/run/stop',{});}));
+for(const id of ['run-task','approve-provider'])$(id).addEventListener('input',controls);
+$('journal').addEventListener('toggle',()=>{if(!$('journal').open)selected=null;syncJournal();refreshLogs();});
+loadSetup();refresh();setInterval(refresh,1500);setInterval(updateElapsed,1000);
++Number(s.usage.cost_usd).toFixed(s.usage.cost_usd>0&&s.usage.cost_usd<0.01?4:2);
+  $('codex-usage').textContent=run.usage?'Токени Codex: '+num(run.usage.input_tokens)+' / '+num(run.usage.output_tokens):'Токени Codex: —';
+  logText($('run-log'),run.log.length?run.log.join('\n'):'Тут з’являться повідомлення керівника.');
+  updateElapsed();renderTasks(rows);controls();
+}
+async function refresh(){
+  if(refreshing)return;refreshing=true;
+  try{
+    const data=await request('/api/status');connected=true;signal($('connection'),'Онлайн','good');notice('notice');render(data);
     if($('journal').open)refreshLogs();
   }catch{connected=false;signal($('connection'),'Немає з’єднання','bad');notice('notice','Не вдалося з’єднатися з AgentForge. Перевір, чи запущена програма.');controls();}
   finally{refreshing=false;}

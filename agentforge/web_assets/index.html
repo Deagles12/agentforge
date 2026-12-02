@@ -10,51 +10,51 @@
 <body>
 <main>
   <header class="top">
-    <div><h1>AgentForge</h1><p class="hint">Codex + OpenRouter · локальний рій агентів</p></div>
+    <h1>AgentForge</h1>
     <span class="signal" id="connection" data-tone="wait">Підключення</span>
   </header>
   <section class="workspace">
-    <div class="path"><span class="hint">Робоча папка · створюється автоматично</span><strong id="project">workspace</strong></div>
-    <button id="open-workspace" type="button" disabled>Відкрити папку ↗</button>
+    <svg class="folder-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></svg>
+    <div class="path"><strong>workspace</strong><span class="hint">Робоча папка створюється автоматично</span><span id="project" class="hint actual-path">workspace</span></div>
+    <button id="open-workspace" type="button" disabled>Відкрити</button>
   </section>
   <p id="notice" role="status" hidden></p>
-  <details id="settings" class="settings">
-    <summary><span>Підключення</span><span id="setup-state" class="signal" data-tone="wait">Перевірка</span></summary>
-    <div class="checks">
-      <span id="codex-check" class="signal" data-tone="wait">Codex CLI</span>
-      <span id="opencode-check" class="signal" data-tone="wait">OpenCode CLI</span>
-      <span id="key-state" class="signal" data-tone="wait">OpenRouter</span>
-      <span id="git-check" class="signal" data-tone="wait">Workspace</span>
-    </div>
+  <section class="settings">
+    <details id="settings">
+      <summary><span>Підключення</span><span id="setup-state" class="signal" data-tone="wait">Перевірка</span></summary>
     <label for="api-key">OpenRouter API-ключ</label>
     <div class="key-row">
       <input id="api-key" type="password" placeholder="sk-or-v1-…" autocomplete="off" maxlength="256" spellcheck="false">
       <button type="button" id="save-key">Зберегти</button>
     </div>
     <p class="hint">Зберігається у Windows Credential Manager. Codex використовує окремий вхід у ChatGPT; CLI-індикатор не підтверджує авторизацію.</p>
-    <p id="setup-notice" role="status" class="hint"></p>
-  </details>
+      <p id="setup-notice" role="status" class="hint"></p>
+    </details>
+    <div class="checks">
+      <span id="codex-check" class="signal" data-tone="wait">Codex</span>
+      <span id="key-state" class="signal" data-tone="wait">OpenRouter</span>
+      <span id="opencode-check" class="signal" data-tone="wait">OpenCode</span>
+      <span id="git-check" class="signal" data-tone="wait">Git</span>
+    </div>
+  </section>
   <section class="compose" aria-labelledby="task-title">
     <h2 id="task-title">Завдання</h2>
-    <label for="run-task" class="hint">Що потрібно створити або змінити?</label>
-    <textarea id="run-task" rows="4" maxlength="24000" placeholder="Наприклад: створи простий сайт з темною темою та адаптивним дизайном…"></textarea>
+    <textarea id="run-task" aria-label="Що потрібно створити або змінити?" rows="3" maxlength="24000" placeholder="Опиши, що потрібно створити або змінити..."></textarea>
     <label class="consent"><input type="checkbox" id="approve-provider"> Дозволяю використовувати необхідні файли workspace у безкоштовних моделях OpenRouter.</label>
     <div class="actions">
-      <button id="run-start" type="button" class="primary" disabled>▶ Виконати</button>
-      <button id="run-stop" type="button" class="danger" disabled>■ Зупинити</button>
-      <span id="run-state" class="signal" data-tone="wait">Очікування</span>
-      <span id="elapsed" class="mono"></span>
+      <button id="run-start" type="button" class="primary" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m7 4 13 8-13 8Z" stroke-linejoin="round"/></svg>Виконати</button>
+      <button id="run-stop" type="button" class="danger" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="1"/></svg>Зупинити</button>
     </div>
-    <p id="run-hint" class="hint">Codex розподіляє роботу, перевіряє та інтегрує результати. Платні воркери вимкнені.</p>
+    <p id="run-hint" class="hint">Codex керує воркерами. Платні моделі вимкнені.</p>
     <p id="run-notice" role="status" hidden></p>
   </section>
   <section class="monitor" aria-labelledby="monitor-title">
-    <div class="section-title"><h2 id="monitor-title">Активність</h2><span id="queue" class="signal" data-tone="wait">Черга</span></div>
+    <div class="section-title"><h2 id="monitor-title">Активність</h2><div class="activity-status"><span id="elapsed" class="mono"></span><span id="run-state" class="signal" data-tone="wait">Очікування</span></div></div>
     <div class="metrics">
-      <div><span class="hint">Воркери</span><strong id="workers">—</strong><span class="hint">Активні / максимум</span><div id="slots" class="slots" aria-label="Зайняті місця воркерів"></div></div>
-      <div><span class="hint">Задачі workspace</span><strong id="completed">—</strong><span id="task-count" class="hint">Завершені / усі</span></div>
-      <div><span class="hint">Токени воркерів</span><strong id="tokens">—</strong><span class="hint">Вхід із кешем / вихід</span></div>
-      <div><span class="hint">Витрати воркерів</span><strong id="cost">—</strong><span class="hint">Дані провайдера, USD</span></div>
+      <div><span class="hint">Воркери</span><strong id="workers">—</strong><div id="slots" class="slots" aria-label="Зайняті місця воркерів"></div></div>
+      <div><span class="hint">Завершено</span><strong id="completed">—</strong><span id="task-count" class="hint metric-description">Завершені / усі</span></div>
+      <div><span class="hint">Токени</span><strong id="tokens">—</strong><span class="hint metric-description">Вхід із кешем + вихід</span></div>
+      <div><span class="hint">Витрати</span><strong id="cost">—</strong><span class="hint metric-description">Воркери, USD</span></div>
     </div>
     <div class="flow" aria-label="Фактичний стан рою">
       <div><span class="hint">Керівник</span><span id="lead-state" class="signal" data-tone="wait">Codex</span></div>
@@ -67,8 +67,8 @@
     <pre id="run-log" aria-label="Повідомлення Codex">Тут з’являться повідомлення керівника.</pre>
   </section>
   <section class="jobs">
-    <div class="section-title"><h2>Задачі агентів</h2><span id="task-summary" class="hint"></span></div>
-    <p class="hint">Натисни на задачу, щоб переглянути її лог. Тут також залишаються попередні задачі цієї папки.</p>
+    <div class="section-title"><h2>Задачі агентів</h2><span id="queue" class="signal" data-tone="wait">Черга</span></div>
+    <p id="task-summary" class="hint"></p>
     <ul id="tasks" class="tasks"></ul>
   </section>
   <details id="journal">
