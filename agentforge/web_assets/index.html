@@ -1,18 +1,37 @@
 <!doctype html>
 <html lang="uk">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>AgentForge</title><link rel="stylesheet" href="/app.css"><script defer src="/app.js"></script></head>
-<body><main>
-<header><div><h1>AgentForge</h1><p id="project">Підключення…</p></div><span class="local">Локальна панель</span></header>
-<section class="metrics" aria-label="Показники">
-<div><small>Черга</small><strong id="queue">···</strong></div>
-<div><small>Воркери</small><strong id="workers">···</strong></div>
-<div><small>Токени · вхід / вихід</small><strong id="tokens">···</strong></div>
-<div><small>Вартість</small><strong id="cost">···</strong></div>
-</section>
-<div class="controls"><button data-action="start" disabled>Запустити</button><button data-action="pause" disabled>Пауза</button><button data-action="stop" disabled>Стоп</button></div>
-<p id="notice" role="status"></p>
-<section class="panel"><h2>Задачі</h2><div class="table"><table><thead><tr><th>Задача</th><th>Модель</th><th>Стан</th><th>Перевірка</th></tr></thead><tbody id="tasks"></tbody></table></div></section>
-<section class="panel"><h2 id="log-title">Лог черги</h2><pre id="logs">Очікування даних…</pre></section>
-<footer>Задачі створюються в Codex. Вхідні токени включають кеш; квота API не повідомляється.</footer>
-</main></body></html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AgentForge</title>
+  <link rel="stylesheet" href="/app.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+<main>
+  <header class="top">
+    <div class="identity"><h1>AgentForge</h1><p id="project">Підключення…</p></div>
+    <div class="controls" aria-label="Керування чергою">
+      <button data-action="start" disabled>Запустити</button>
+      <button data-action="pause" disabled>Пауза</button>
+      <button data-action="stop" disabled>Стоп</button>
+    </div>
+  </header>
+  <div class="overview" aria-label="Стан черги">
+    <span class="state" id="queue">Підключення…</span>
+    <span>Воркери <strong id="workers">—</strong></span>
+    <span>Токени <strong id="tokens" title="Вхід із кешем / вихід">—</strong></span>
+    <span>Витрати <strong id="cost">—</strong></span>
+  </div>
+  <p id="notice" role="status" hidden></p>
+  <section class="jobs" aria-labelledby="jobs-title">
+    <div class="section-title"><h2 id="jobs-title">Задачі</h2><span id="task-count"></span></div>
+    <ul id="tasks" class="tasks"></ul>
+  </section>
+  <details id="journal">
+    <summary><span id="log-title">Лог черги</span><span class="chevron" aria-hidden="true"></span></summary>
+    <pre id="logs">Завантаження…</pre>
+  </details>
+</main>
+</body>
+</html>
