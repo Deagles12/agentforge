@@ -25,6 +25,16 @@ Run `python -m agentforge.cli mcp` over stdio. The Codex MCP registration is ins
 
 The Tkinter panel is a small operations view. Task creation stays in Codex; the panel shows workers/tasks, status, logs, actual token/cost fields when OpenCode reports them, and queue controls/settings.
 
+## Web dashboard
+
+Run on the computer that holds the Git workspace:
+
+    python -m agentforge.cli web --project D:/path/to/git-project
+
+The browser opens at http://127.0.0.1:8765/. Omit the project flag to use the project selected in AgentForge. Use --no-open to prevent opening a browser or --port to pick another local port.
+
+The dashboard shows live queue state, worker count, tasks, validation, logs and measured token and cost totals. Create and review tasks in Codex. Use the dashboard or the desktop GUI as the main queue controller, not both: Stop pauses scheduling across the project and terminates only workers started by that dashboard process. The dashboard binds to loopback and is not a public web service. Closing the tab does not stop the local server; press Ctrl+C in its terminal.
+
 ## Safety and data
 
 - `allow_paid` defaults to `false`; free OpenCode models are preferred.

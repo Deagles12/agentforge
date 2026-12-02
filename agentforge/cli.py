@@ -14,12 +14,19 @@ def main():
     sub=parser.add_subparsers(dest="command",required=True)
     sub.add_parser("gui",help="Open the local control panel")
     sub.add_parser("mcp",help="Run the Codex stdio MCP server")
+    web=sub.add_parser("web",help="Open the local browser dashboard")
+    web.add_argument("--project",type=Path); web.add_argument("--port",type=int,default=8765)
+    web.add_argument("--no-open",action="store_true")
     models=sub.add_parser("models",help="Discover OpenCode models");models.add_argument("--json",action="store_true")
     status=sub.add_parser("status",help="Show the selected project queue and usage state");status.add_argument("--project",type=Path)
     project=sub.add_parser("project",help="Select a local Git project");project.add_argument("path",type=Path)
     enqueue=sub.add_parser("enqueue",help="Add a worker task");enqueue.add_argument("title");enqueue.add_argument("prompt");enqueue.add_argument("--project",type=Path)
     args=parser.parse_args()
     if args.command=="gui":gui_main();return
+    if args.command=="web":
+        from .web import serve
+        serve(args.project,port=args.port,open_browser=not args.no_open)
+        return
     if args.command=="mcp":
         from .mcp_server import main as mcp_main
         mcp_main();return
