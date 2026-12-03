@@ -535,6 +535,16 @@ class Store:
         with self.connect() as db:
             db.execute("INSERT INTO logs(task_id,at,level,message) VALUES(?,?,?,?)", (task_id,time.time(),level,message[:8000]))
 
+    def rate_limited_since(self, since: float) -> bool:
+        """True when a worker failed after a provider rate limit (OpenRouter free quota) since `since`."""
+        with self.connect() as db:
+            return db.execute("""
+                SELECT 1 FROM tasks t WHERE t.status IN ('failed','blocked') AND t.updated>=?
+                AND (casefold(COALESCE(t.error,'')) LIKE '%rate%limit%' OR COALESCE(t.error,'') LIKE '%429%'
+                     OR EXISTS (SELECT 1 FROM logs l WHERE l.task_id=t.id AND
+                        (l.message LIKE '%provider.rate%' OR l.message LIKE '%free-models-per-day%')))
+                LIMIT 1""",(since,)).fetchone() is not None
+
     def logs(self, task_id: str | None = None, limit: int = 300) -> list[dict]:
         with self.connect() as db:
             if task_id:

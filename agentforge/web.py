@@ -577,7 +577,20 @@ def handler(dashboard: Dashboard):
     return Handler
 
 
-def serve(project: Path | None = None, *, port: int = 8765, open_browser: bool = True) -> None:
+def exit_when_idle(http, dashboard, seconds):
+    # shortcut: a client killed without closing its MCP keeps its session open and the service alive until Ctrl+C or reboot.
+    idle = time.monotonic()
+    while True:
+        time.sleep(30)
+        busy = dashboard.native.sessions or dashboard.run.snapshot()['state'] in ('starting','running','stopping')             or (dashboard.agent and dashboard.agent._thread and dashboard.agent._thread.is_alive())
+        if busy:
+            idle = time.monotonic()
+        elif time.monotonic()-idle > seconds:
+            http.shutdown()
+            return
+
+
+def serve(project: Path | None = None, *, port: int = 8765, open_browser: bool = True, idle_exit: int = 0) -> None:
     # The standard web interface always uses the persistent local workspace.
     # Keep the legacy CLI parameter compatible, but do not let it change the target.
     if project is not None:
@@ -607,6 +620,9 @@ def serve(project: Path | None = None, *, port: int = 8765, open_browser: bool =
                     print("Open the URL above in your browser.", flush=True)
             except (OSError, webbrowser.Error):
                 print("Open the URL above in your browser.", flush=True)
+        if idle_exit:
+            import threading
+            threading.Thread(target=exit_when_idle,args=(http,dashboard,idle_exit),daemon=True).start()
         try:
             http.serve_forever()
         except KeyboardInterrupt:

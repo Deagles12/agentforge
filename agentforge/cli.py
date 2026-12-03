@@ -24,6 +24,7 @@ def main():
     web.add_argument("--project",type=Path); web.add_argument("--port",type=int,default=8765)
     web.add_argument("--no-open",action="store_true")
     web.add_argument('--debug',action='store_true',help='Write local diagnostic logs')
+    web.add_argument('--idle-exit',type=int,default=0,help='Stop after this many idle seconds (0 = never)')
     models=sub.add_parser("models",help="Discover OpenCode models");models.add_argument("--json",action="store_true")
     status=sub.add_parser("status",help="Show the selected project queue and usage state");status.add_argument("--project",type=Path)
     project=sub.add_parser("project",help="Select a local Git project");project.add_argument("path",type=Path)
@@ -31,8 +32,9 @@ def main():
     args=parser.parse_args()
     if args.command=='project-consent':
         from .config import validate_workspace
-        from .runtime import project_settings
+        from .runtime import exclude_state, project_settings
         root = validate_workspace(args.project)
+        exclude_state(root)
         settings = project_settings(root)
         settings.openrouter_consent = args.choice=='allow'
         settings.save(root/'.agentforge'/'settings.json')
@@ -50,7 +52,7 @@ def main():
             os.environ[DEBUG_DIR] = str(folder)
             trace('dashboard.start',port=args.port)
             print(f'AgentForge debug logs: {folder}',flush=True)
-        serve(args.project,port=args.port,open_browser=not args.no_open)
+        serve(args.project,port=args.port,open_browser=not args.no_open,idle_exit=args.idle_exit)
         return
     if args.command=="mcp":
         from .mcp_server import main as mcp_main

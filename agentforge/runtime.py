@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 from pathlib import Path
 
 from .config import Settings, validate_workspace
@@ -44,6 +45,21 @@ def project_settings(workspace: Path) -> Settings:
     return Settings.load(workspace / ".agentforge" / "settings.json")
 
 
+def exclude_state(root: Path) -> None:
+    """Keep AgentForge state out of the project's git status without touching its .gitignore."""
+    result = subprocess.run(['git','-C',str(root),'rev-parse','--git-path','info/exclude'],
+                            capture_output=True,text=True,timeout=10)
+    if result.returncode:
+        return
+    path = Path(result.stdout.strip())
+    path = path if path.is_absolute() else root/path
+    lines = path.read_text(encoding='utf-8').splitlines() if path.exists() else []
+    if '.agentforge/' not in lines:
+        path.parent.mkdir(parents=True,exist_ok=True)
+        path.write_text('\n'.join(lines+['.agentforge/'])+'\n',encoding='utf-8')
+
+
 def service(workspace: Path | None = None) -> AgentForge:
     root = validate_workspace(workspace or get_project() or Path.cwd())
+    exclude_state(root)
     return AgentForge(root, Store(root / ".agentforge" / "state.sqlite3"), project_settings(root))
