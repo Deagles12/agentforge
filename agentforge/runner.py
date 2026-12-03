@@ -47,11 +47,12 @@ class Run:
         self.store = store
         self.id = None
         self.result = None
+        self.prompt = None
         self.thread = None
 
     def snapshot(self):
         with self.lock:
-            return {"id": self.id, "state": self.state, "log": list(self.lines), "started_at": self.started_at,
+            return {"id": self.id, "prompt": self.prompt, "state": self.state, "log": list(self.lines), "started_at": self.started_at,
                     "ended_at": self.ended_at, "usage": self.usage}
 
     def note(self, line, source='codex', level='info', kind='codex.log'):
@@ -76,6 +77,7 @@ class Run:
             if self.state in ("starting", "running", "stopping"):
                 raise ValueError("A Codex session is already active.")
             self.id = self.store.begin_run(task) if self.store else None
+            self.prompt = task
             self.state = "starting"
             self.started_at = time.time()
             self.ended_at = None

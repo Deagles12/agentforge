@@ -25,23 +25,49 @@
 </nav>
 <main id="main">
   <p id="notice" role="status" hidden></p>
-  <section id="compose" class="panel">
-    <div class="heading"><h1>Завдання</h1><div class="row"><button id="pause">Пауза черги</button><button id="stop" disabled>Зупинити</button><button id="start" class="primary" disabled>Виконати</button></div></div>
+  <section id="system" class="panel">
+    <div class="heading"><h1>Стан системи</h1><span id="system-state" role="status">Перевірка…</span></div>
+    <div id="system-components" class="system-components"></div>
+    <dialog id="component-dialog"><form method="dialog" class="heading"><h2 id="component-name"></h2><button>Закрити</button></form><div id="component-detail"></div><button id="component-check">Перевірити компоненти</button></dialog>
+    <details id="compose">
+    <summary>Нове завдання</summary>
+    <div class="compose-body">
     <textarea id="prompt" rows="2" maxlength="24000" aria-label="Опиши завдання" aria-describedby="run-hint" placeholder="Опиши, що потрібно створити або змінити…"></textarea>
     <label class="consent"><input id="consent" type="checkbox"> Дозволяю передати потрібні файли безкоштовним воркерам OpenRouter.</label>
-    <small id="run-hint"></small>
+    <div class="heading"><small id="run-hint"></small><div class="row"><button id="start" class="primary" disabled>Виконати</button></div></div>
+    </div></details>
   </section>
-  <section id="metrics" class="metrics" aria-label="Показники">
-    <div>Воркери<strong id="workers">—</strong></div><div>Завдання<strong id="counts">—</strong></div>
-    <div>Токени воркерів<strong id="tokens">—</strong></div><div>Вартість воркерів<strong id="cost">—</strong></div>
+  <section id="overview-metrics" aria-label="Показники">
+    <div class="heading overview-filter"><h2>Показники</h2><select id="overview-period" aria-label="Період статистики"><option value="session">Поточна сесія</option><option value="today">Сьогодні</option><option value="week">Останні 7 днів</option><option value="all">Весь час</option></select></div>
+    <div class="metrics">
+      <div>Воркери зараз<strong id="workers">—</strong></div><div>Завершено / усі<strong id="counts">—</strong></div>
+      <div>Прийнято<strong id="accepted-total">—</strong></div><div>Помилки<strong id="failed-total">—</strong></div>
+      <div>Токени · вхід / вихід<strong id="tokens">—</strong></div><div>Витрати воркерів<strong id="cost">—</strong></div>
+      <div>Тривалість сесії<strong id="session-duration">—</strong></div>
+    </div>
   </section>
   <section id="agents" class="panel">
-    <div class="heading"><h2>Рій</h2><span id="run-state" role="status">Очікування</span></div>
-    <div id="swarm" class="swarm"></div>
+    <div class="heading"><h2>Активність рою</h2><span id="run-state" role="status">Очікування</span></div>
+    <div id="swarm"></div>
   </section>
-  <div id="desk" class="desk">
+  <section id="session" class="panel">
+    <div class="heading"><h2>Поточна сесія</h2><div class="row"><button id="pause" disabled>Пауза черги</button><button id="stop" disabled>Зупинити</button></div></div>
+    <div id="session-summary"></div><ol id="session-timeline" aria-label="Етапи сесії"></ol>
+  </section>
+  <section id="overview-charts" aria-label="Діаграми">
+    <section class="panel"><h2>Стан завдань</h2><div id="task-chart"></div></section>
+    <section class="panel"><div class="heading"><h2>Використання токенів</h2><select id="token-provider" aria-label="Джерело токенів"><option value="coordinator">Codex</option><option value="workers">OpenRouter</option></select><select id="token-kind" aria-label="Тип токенів"><option value="input_tokens">Вхідні</option><option value="output_tokens">Вихідні</option><option value="cached_input_tokens">Кешовані</option></select></div><div id="token-chart"></div></section>
+    <section class="panel"><h2>Навантаження воркерів</h2><div id="worker-chart"></div></section>
+    <section class="panel"><h2>Ефективність моделей</h2><div id="model-chart"></div></section>
+    <section class="panel"><h2>Витрати за сесіями та моделями</h2><div id="cost-chart"></div></section>
+  </section>
+  <section id="recent" class="panel">
+    <div class="heading"><h2>Остання активність</h2><button id="open-console">Відкрити консоль</button></div>
+    <ol id="overview-events"></ol>
+  </section>
+  <div id="desk" class="desk" hidden>
     <section id="console" class="panel console">
-      <div class="heading"><h2>Консоль</h2><button id="fullscreen">На весь екран</button></div>
+      <div class="heading"><h2>Консоль</h2><div class="row"><button id="console-tasks" type="button" aria-pressed="false">Завдання поруч</button><button id="fullscreen">На весь екран</button></div></div>
       <div class="row controls">
         <select id="source" aria-label="Тип подій"><option value="">Усі події</option><option value="codex">Codex</option><option value="worker">Воркери</option><option value="mcp">MCP</option><option value="system">Система</option><option value="validation">Перевірки</option><option value="review">Рев’ю</option><option value="error">Помилки</option><option value="warning">Попередження</option></select>
         <input id="event-task" aria-label="ID агента або завдання" placeholder="ID агента / завдання">

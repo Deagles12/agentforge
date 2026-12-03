@@ -111,3 +111,31 @@ class WebTests(unittest.TestCase):
                 self.assertEqual(data['message'],'Replay me')
             finally:
                 conn.close()
+
+    def test_overview_uses_selected_run_and_preserves_unknown_usage(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store(Path(folder)/'state.sqlite3')
+            self.dashboard.agent = Mock(store=store)
+            first = store.begin_run('First')
+            store.update_run(first,'completed',ended_at=30,usage={'input_tokens':17,'output_tokens':3})
+            task = store.add_task('Recorded worker','Task',run_id=first)
+            store.update_task(task,status='completed',model='openrouter/fixture:free',input_tokens=8,cost_usd=0)
+            store.record_review(task,accepted=True,rework=False)
+            second = store.begin_run('Second')
+            for title in ('First active','Second active','Third active'):
+                assigned = store.add_task(title,'Task',run_id=second)
+                store.update_task(assigned,status='running')
+            self.assertEqual(len(store.dashboard_state(0)[1]),3)
+            read = lambda path: json.loads(self.request('GET',path)[1])
+            self.assertEqual(read('/api/overview')['totals']['total'],0)
+            self.dashboard.run.id = second
+            current = read('/api/overview')
+            self.assertEqual(current['totals']['running'],3)
+            self.assertIsNone(current['totals']['cost_usd'])
+            self.assertEqual(current['workers'],[])
+            all_time = read('/api/overview?period=all')
+            self.assertEqual(all_time['totals']['accepted'],1)
+            self.assertEqual(all_time['totals']['cost_usd'],0)
+            self.assertIsNone(all_time['workers'][0]['output_tokens'])
+            self.assertEqual(all_time['codex_totals']['input_tokens'],17)
+            self.assertEqual(self.request('GET','/api/overview?period=invalid')[0],400)

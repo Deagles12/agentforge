@@ -192,6 +192,61 @@ class Store:
                 SUM(attempts > 1) AS retried,SUM(status IN ('failed','validation_failed')) AS failed
                 FROM tasks WHERE (? IS NULL OR run_id=?) GROUP BY model ORDER BY tasks DESC''',(run_id,run_id))]
 
+    def overview(self, run_id=None, since=None, empty=False):
+        """Aggregate recorded results. Null usage remains null, including empty periods."""
+        task_filter = '(? IS NULL OR run_id=?) AND (? IS NULL OR created>=?) AND ?=0'
+        run_filter = '(? IS NULL OR id=?) AND (? IS NULL OR started_at>=?) AND ?=0'
+        args = (run_id,run_id,since,since,int(empty))
+        with self.connect() as db:
+            totals = dict(db.execute(f'''SELECT COUNT(*) total,
+                COUNT(CASE WHEN status='completed' THEN 1 END) completed,
+                COUNT(CASE WHEN status='completed' AND reviewed=0 THEN 1 END) reviewing,
+                COUNT(CASE WHEN status='completed' AND accepted=1 THEN 1 END) accepted,
+                COUNT(CASE WHEN status='completed' AND reviewed=1 AND accepted=0 THEN 1 END) rejected,
+                COUNT(CASE WHEN status IN ('failed','validation_failed','blocked') THEN 1 END) failed,
+                COUNT(CASE WHEN status IN ('starting','running') THEN 1 END) running,
+                COUNT(CASE WHEN status='testing' THEN 1 END) testing,
+                COUNT(CASE WHEN status='queued' THEN 1 END) queued,
+                COUNT(CASE WHEN status='cancelled' THEN 1 END) cancelled,
+                SUM(input_tokens) input_tokens,SUM(output_tokens) output_tokens,SUM(cost_usd) cost_usd
+                FROM tasks WHERE {task_filter}''',args).fetchone())
+            models = [dict(row) for row in db.execute(f'''SELECT model,COUNT(*) tasks,
+                COUNT(CASE WHEN status='completed' THEN 1 END) completed,
+                SUM(reviewed) reviewed,SUM(accepted) accepted,
+                SUM(status IN ('failed','validation_failed','blocked')) failed,
+                SUM(attempts>1 OR retry_of IS NOT NULL) retried,
+                SUM(input_tokens) input_tokens,SUM(output_tokens) output_tokens,
+                SUM(cost_usd) cost_usd,AVG(ended_at-started_at) duration
+                FROM tasks WHERE {task_filter} AND model IS NOT NULL GROUP BY model ORDER BY tasks DESC,model''',args)]
+            runs = [dict(row) for row in db.execute(f'''SELECT id,started_at,ended_at,usage FROM runs
+                WHERE {run_filter} ORDER BY started_at''',args)]
+            workers = [dict(row) for row in db.execute(f'''SELECT
+                CAST(COALESCE(ended_at,updated)/3600 AS INTEGER)*3600 at,
+                SUM(input_tokens) input_tokens,SUM(output_tokens) output_tokens,
+                SUM(cached_input_tokens) cached_input_tokens FROM tasks WHERE {task_filter}
+                AND (input_tokens IS NOT NULL OR output_tokens IS NOT NULL OR cached_input_tokens IS NOT NULL)
+                GROUP BY 1 ORDER BY 1 DESC LIMIT 168''',args)][::-1]
+            costs = [dict(row) for row in db.execute(f'''SELECT run_id,SUM(cost_usd) cost_usd
+                FROM tasks WHERE {task_filter} AND run_id IS NOT NULL AND cost_usd IS NOT NULL
+                GROUP BY run_id ORDER BY MIN(created) DESC LIMIT 12''',args)]
+            recent = [dict(row) for row in db.execute('''SELECT * FROM events WHERE type IN
+                ('run.starting','run.running','run.completed','run.cancelled','run.failed','run.interrupted','task.changed','task.integrated')
+                OR (type='worker.log' AND message='Task queued') OR level IN ('error','warning','warn')
+                ORDER BY id DESC LIMIT 80''')]
+        distinct = {}
+        for event in recent:
+            key = (event['run_id'],event['task_id'],event['type'],event['source'],event['message'])
+            distinct.setdefault(key,event)
+            if len(distinct) == 8:
+                break
+        coordinator = [dict(json.loads(row['usage']),at=row['ended_at'] or row['started_at']) for row in runs if row['usage']]
+        codex_totals = {}
+        for metric in ('input_tokens','output_tokens','cached_input_tokens'):
+            known = [row[metric] for row in coordinator if row.get(metric) is not None]
+            codex_totals[metric] = sum(known) if known else None
+        return dict(totals=totals,models=models,workers=workers,coordinator=coordinator[-168:],
+                    codex_totals=codex_totals,costs=costs,recent=list(distinct.values()))
+
     def recover_runs(self):
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
@@ -224,6 +279,7 @@ class Store:
             return dict(db.execute('''SELECT COUNT(*) AS tasks,
                 COALESCE(SUM(validation_status='passed'),0) AS tests_passed,
                 COALESCE(SUM(validation_status='failed'),0) AS tests_failed,
+                  COUNT(CASE WHEN status='completed' THEN 1 END) AS completed,
                 COALESCE(SUM(reviewed),0) AS reviewed,COALESCE(SUM(accepted),0) AS accepted,
                 COUNT(integrated_at) AS integrated FROM tasks WHERE run_id=?''',(run_id,)).fetchone())
 

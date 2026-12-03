@@ -20,6 +20,8 @@ import shutil
 import subprocess
 import sys
 import time
+import tempfile
+from datetime import datetime
 from .config import is_within
 from .providers import discover_models
 from .process_tree import WorkspaceLock
@@ -28,7 +30,7 @@ ASSETS = Path(__file__).with_name("web_assets")
 STATIC = {'/': ('index.html','text/html'), '/app.css': ('app.css','text/css'),
           '/app.js': ('js/app.js','text/javascript')}
 STATIC.update({'/js/' + name: ('js/' + name,'text/javascript')
-               for name in ('app.js','api.js','console.js','tasks.js')})
+               for name in ('app.js','api.js','console.js','tasks.js','overview.js')})
 
 
 class Dashboard:
@@ -119,7 +121,15 @@ class Dashboard:
         store = self.agent.store
         tasks,agents,counts,usage,queue = store.dashboard_state(limit)
         run = self.run.snapshot()
+        finished = []
+        if run['id']:
+            candidates = store.tasks(limit=self.agent.settings.max_workers,run_id=run['id'],state='completed')
+            finished = candidates[:max(0,self.agent.settings.max_workers-len(agents))]
+        for task in [*agents,*finished]:
+            entries = store.logs(task['id'],limit=1)
+            task['last_action'] = entries[0]['message'][:180] if entries else None
         return {'run':run,'project':str(self.agent.workspace),'queue':queue,'tasks':tasks,'agents':agents,
+                'finished_agents':finished,
                 'usage':usage,'max_workers':self.agent.settings.max_workers,'active':len(agents),'counts':counts,
                 'stages':store.run_stages(run['id']),
                 'local_scheduler':bool(self.agent._thread and self.agent._thread.is_alive())}
@@ -191,6 +201,27 @@ class Dashboard:
         if self.agent:
             checks['queue'] = self.agent.store.get_control('queue')
             checks['active_workers'] = len(self.agent.store.dashboard_state(0)[1])
+            try:
+                with tempfile.TemporaryFile(dir=self.project) as probe:
+                    probe.write(b'agentforge')
+                    probe.seek(0)
+                    checks['workspace_writable'] = probe.read() == b'agentforge'
+            except OSError as exc:
+                checks['workspace_writable'] = False
+                checks['workspace_error'] = redact(exc)
+            self.agent.store.event_cursor()
+            checks['sqlite_verified'] = True
+        for name in ('git','opencode'):
+            executable = shutil.which(name)
+            checks[name + '_verified'] = False
+            if executable:
+                try:
+                    result = subprocess.run([executable,'--version'],capture_output=True,encoding='utf-8',errors='replace',timeout=6)
+                    checks[name+'_verified'] = result.returncode == 0
+                    checks[name+'_version'] = redact((result.stdout or result.stderr).strip())[:160]
+                except (OSError, subprocess.TimeoutExpired) as exc:
+                    checks[name+'_version'] = redact(exc)
+        checks['checked_at'] = time.time()
         return checks
 
     def logs(self, task_id: str | None) -> list[dict]:
@@ -290,7 +321,7 @@ def handler(dashboard: Dashboard):
                     self.json(200, dashboard.logs(parse_qs(url.query).get("task", [None])[0]))
                 elif url.path == '/api/diagnostics':
                     self.json(200,dashboard.diagnostics())
-                elif url.path in {'/api/events','/api/stream','/api/runs','/api/tasks','/api/task','/api/usage'}:
+                elif url.path in {'/api/events','/api/stream','/api/runs','/api/tasks','/api/task','/api/usage','/api/overview'}:
                     store = dashboard.agent.store if dashboard.agent else None
                     limit = min(200,max(1,int(value('limit',50))))
                     offset = max(0,int(value('offset',0)))
@@ -310,6 +341,15 @@ def handler(dashboard: Dashboard):
                         self.json(200,store.tasks(limit,offset,run_id,value('q',''),value('state',''),value('sort')=='old'))
                     elif url.path == '/api/task':
                         self.json(200,dashboard.task_detail(value('id')))
+                    elif url.path == '/api/overview':
+                        period = value('period','session')
+                        if period not in {'session','today','week','all'}:
+                            self.json(400,{'error':'Невідомий період'})
+                            return
+                        run_id = dashboard.run.snapshot()['id'] if period == 'session' else None
+                        since = {'today':datetime.now().replace(hour=0,minute=0,second=0,microsecond=0).timestamp(),
+                                 'week':time.time()-7*86400}.get(period)
+                        self.json(200,store.overview(run_id,since,empty=period=='session' and not run_id))
                     else:
                         self.json(200,store.analytics(run_id))
                 elif url.path in STATIC:

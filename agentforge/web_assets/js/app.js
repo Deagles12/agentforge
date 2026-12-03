@@ -1,6 +1,7 @@
 import {$, action, api, cost, date, details, element, notice, num} from './api.js';
 import {connectEvents} from './console.js';
 import {inspect, loadTasks, stateLabel, taskLabel} from './tasks.js';
+import {loadOverview, renderOverviewStatus, setOverviewHealth, setOverviewStream, tickOverview} from './overview.js';
 
 let page = 'overview';
 let setup;
@@ -10,6 +11,7 @@ let connected = false;
 let timer;
 let statusLoading = false;
 let runsOffset = 0;
+let splitConsole = false;
 const activeStates = ['starting','running','stopping'];
 const active = () => activeStates.includes(status?.run?.state);
 const storage = {
@@ -40,18 +42,20 @@ function route(next) {
     if (button.dataset.page === next) button.setAttribute('aria-current','page');
     else button.removeAttribute('aria-current');
   }
-  for (const id of ['compose','metrics','agents','desk','console','tasks','split','usage','history','settings']) {
-    const shown = {
-      overview:['compose','metrics','agents','desk','console','tasks','split'],
-      agents:['agents'], tasks:['desk','tasks'], console:['desk','console'],
-      usage:['usage'],history:['history'],settings:['settings'],
-    };
+  const shown = {
+    overview:['system','overview-metrics','agents','session','overview-charts','recent'],
+    agents:['agents'],tasks:['desk','tasks'],console:splitConsole?['desk','console','tasks','split']:['desk','console'],
+    usage:['usage'],history:['history'],settings:['settings'],
+  };
+  for (const id of ['system','overview-metrics','agents','session','overview-charts','recent','desk','console','tasks','split','usage','history','settings']) {
     $(id).hidden = !shown[next].includes(id);
   }
-  $('desk').classList.toggle('single',next!=='overview');
+  $('desk').classList.toggle('single',next!=='console' || !splitConsole);
+  $('console-tasks').setAttribute('aria-pressed',String(splitConsole));
   if (next==='history') action(async () => { runsOffset=0; await loadHistory(); })();
   if (next==='usage') action(loadUsage)();
-  if (next==='tasks') action(loadTasks)();
+  if (next==='tasks' || next==='console' && splitConsole) action(loadTasks)();
+  if (next==='overview' && connected) updateOverview();
 }
 for (const button of $('nav').querySelectorAll('button')) button.onclick = () => route(button.dataset.page);
 const toggleNav = compact => {
@@ -63,73 +67,48 @@ const toggleNav = compact => {
 toggleNav(storage.get('agentforge.nav')==='1');
 $('nav-toggle').onclick = () => toggleNav(!document.body.classList.contains('compact'));
 
-const split = $('split');
+const separator = $('split');
 let width = Number(storage.get('agentforge.split')) || 62;
 function resize(value) {
   width = Math.round(Math.min(75,Math.max(30,value)));
   $('desk').style.setProperty('--console-width',width+'%');
-  split.setAttribute('aria-valuenow',String(width));
+  separator.setAttribute('aria-valuenow',String(width));
   storage.set('agentforge.split',String(width));
 }
 resize(width);
-split.onpointerdown = event => split.setPointerCapture(event.pointerId);
-split.onpointermove = event => {
-  if (!split.hasPointerCapture(event.pointerId)) return;
+separator.onpointerdown = event => separator.setPointerCapture(event.pointerId);
+separator.onpointermove = event => {
+  if (!separator.hasPointerCapture(event.pointerId)) return;
   const bounds = $('desk').getBoundingClientRect();
-  resize(100 * (event.clientX - bounds.left) / bounds.width);
+  resize(100*(event.clientX-bounds.left)/bounds.width);
 };
-split.onkeydown = event => {
+separator.onkeydown = event => {
   const delta = {ArrowLeft:-2,ArrowRight:2}[event.key];
   if (!delta) return;
   event.preventDefault();
-  resize(width + delta);
+  resize(width+delta);
 };
+$('console-tasks').onclick = () => { splitConsole = !splitConsole; route('console'); };
 
-let swarmSignature = '';
-function renderSwarm() {
-  const run = status.run;
-  const workers = (status.agents || status.tasks).filter(task => ['starting','running','testing'].includes(task.status));
-  const signature = JSON.stringify([run.state,status.stages,workers.map(task => [task.id,task.model,task.status,task.worker_pid])]);
-  if (signature === swarmSignature) return;
-  swarmSignature = signature;
-  const lead = element('div');
-  lead.append(element('strong','Codex'),element('small',stateLabel(run.state)));
-  const branch = element('div',null,'swarm-workers');
-  for (const task of workers) {
-    const button = element('button');
-    button.append(element('strong',task.title),element('small',taskLabel(task)+' · '+(task.model||task.id)));
-    button.onclick = action(async () => {
-      route('tasks');
-      await inspect(task.id);
-    });
-    branch.append(button);
-  }
-  if (!workers.length) branch.append(element('small','Немає активних воркерів.'));
-  const nodes = [lead,branch];
-  if (status.stages?.tasks) {
-    const stages = status.stages;
-    nodes.push(element('div',null,'swarm-stages'));
-    nodes.at(-1).append(
-      element('small','Тести: '+stages.tests_passed+' пройдено · '+stages.tests_failed+' помилок'),
-      element('small','Рев’ю: '+stages.accepted+' / '+stages.reviewed+' прийнято'),
-      element('small','Інтегровано: '+stages.integrated),
-    );
-  }
-  $('swarm').replaceChildren(...nodes);
+const openAgent = id => action(async () => { route('tasks'); await inspect(id); })();
+const overviewActions = {
+  openAgent,
+  openSession: () => {
+    if (page !== 'overview') route('overview');
+    $('session').scrollIntoView({block:'nearest'});
+  },
+};
+let overviewTimer;
+function updateOverview() {
+  if (overviewTimer) return;
+  overviewTimer = setTimeout(() => {
+    overviewTimer = undefined;
+    if (page === 'overview') loadOverview().catch(error => notice(error.message));
+  },400);
 }
-function render() {
-  $('workers').textContent = status.max_workers == null ? '—' : status.active+' / '+status.max_workers;
-  const counts = status.counts || {};
-  const total = Object.values(counts).reduce((left,right)=>left+right,0);
-  $('counts').textContent = status.project ? (counts.completed || 0)+' / '+total : '—';
-  const {input_tokens:input,output_tokens:output,cost_usd:usd} = status.usage || {};
-  $('tokens').textContent = input == null && output == null ? '—' : num((input ?? 0)+(output ?? 0));
-  $('cost').textContent = cost(usd);
-  $('run-state').textContent = stateLabel(status.run.state);
-  renderSwarm();
-  components();
-  controls();
-}
+$('open-console').onclick = () => route('console');
+$('overview-period').onchange = action(loadOverview);
+
 async function refresh() {
   if (statusLoading) return;
   statusLoading = true;
@@ -137,8 +116,11 @@ async function refresh() {
     status = await api('status?limit=5');
     connected = true;
     if (!setup) await loadSetup();
-    render();
-    if (page === 'overview' || page === 'tasks') await loadTasks();
+    renderOverviewStatus(status,overviewActions);
+    components();
+    controls();
+    if (page === 'overview') updateOverview();
+    if (page === 'tasks' || page === 'console' && splitConsole) await loadTasks();
   } catch (error) {
     connected = false;
     setConnection('Поза мережею','bad');
@@ -146,18 +128,20 @@ async function refresh() {
   } finally { statusLoading = false; }
 }
 function scheduleRefresh() {
-  clearTimeout(timer);
-  timer = setTimeout(refresh,150);
+  if (timer) return;
+  timer = setTimeout(() => { timer = undefined; refresh(); },200);
 }
 function components() {
   const observed = value => value == null ? '—' : value ? '✓' : '×';
   $('components').textContent = [
     'MCP '+observed(setup?.mcp_connected), 'OpenRouter '+observed(setup?.key_saved),
-    'Codex '+observed(setup?.codex_authenticated ?? setup?.codex_installed),'Git '+observed(setup?.git_installed),
+    'Codex '+observed(setup?.codex_authenticated),'Git '+observed(setup?.git_verified),
   ].join(' · ');
 }
 async function loadSetup(withDiagnostics = false) {
-  setup = await api(withDiagnostics?'diagnostics':'setup');
+  const result = await api(withDiagnostics?'diagnostics':'setup');
+  setup = withDiagnostics ? result : {...setup,...result};
+  setOverviewHealth(setup);
   $('workspace').title = setup.project;
   $('workspace').textContent = setup.project;
   $('health').replaceChildren();
@@ -207,7 +191,7 @@ $('diagnostics').onclick = action(async () => {
 $('save-key').onclick = action(async () => {
   await api('key',{key:$('key').value.trim()});
   $('key').value = '';
-  await loadSetup();
+  await loadSetup(true);
   notice('Ключ збережено.');
 });
 $('save-settings').onclick = action(async () => {
@@ -220,6 +204,7 @@ $('save-settings').onclick = action(async () => {
 });
 for (const id of ['prompt','consent']) $(id).addEventListener('input', controls);
 setInterval(() => {
+  tickOverview();
   const run = status?.run;
   if (!run?.started_at) return;
   const seconds = Math.max(0,Math.floor((run.ended_at || Date.now()/1000)-run.started_at));
@@ -290,4 +275,13 @@ async function loadUsage() {
 $('usage-run').onchange = action(loadUsage);
 route('overview');
 refresh();
-connectEvents(scheduleRefresh,text => setConnection(text,text.includes('SSE')?'good':'warn'));
+const checkComponents = action(async () => {
+  $('component-check').disabled = true;
+  try { await loadSetup(true); } finally { $('component-check').disabled = false; }
+});
+$('component-check').onclick = checkComponents;
+checkComponents();
+connectEvents(scheduleRefresh,text => {
+  setConnection(text,text.includes('SSE')?'good':'warn');
+  setOverviewStream(text.includes('SSE')?'online':'fallback');
+});
