@@ -5,7 +5,9 @@
 - Shared runner uses separate Codex and Claude Code CLI adapters. Claude supports saved account authentication, explicit Anthropic API consent, model and effort selection, session MCP, and CLI-reported token and cost data.
 - Added coordinator comparison, model and auth metadata in session history, compact system status, and an agent worktree and journal inspector.
 - Verified a live Codex session with a real MCP call, workspace write and readback, and persisted session metadata. Verified both coordinator parsers, provider consent, migrations, SSE replay, and HTTP connection resets with local tests.
-- Claude CLI is absent from PATH, so a live authenticated Claude run and three live workers could not be verified. See the [Claude Code setup guide](https://code.claude.com/docs/en/quickstart). The embedded browser runtime is missing its expected service module, so screenshots remain pending.
+- Claude CLI is absent from PATH, so a live authenticated Claude run could not be verified. See the [Claude Code setup guide](https://code.claude.com/docs/en/quickstart).
+- OpenCode discovered 10 free OpenRouter models. Three disposable test jobs started with `openrouter/baidu/ernie-5.5-flash-preview:free`; none returned a result within 65 seconds. AgentForge stopped them and recorded `cancelled`. Usage and cost were unavailable.
+- The embedded browser runtime is missing its expected service module, so screenshots remain pending.
 
 ## Foundation
 
