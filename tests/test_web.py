@@ -24,6 +24,24 @@ class ObservedServer(ThreadingHTTPServer):
 
 
 class WebTests(unittest.TestCase):
+    def test_history_filters_full_prompt_but_returns_only_preview_until_selected(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store(Path(folder)/'state.sqlite3')
+            self.dashboard.agent = Mock(store=store)
+            prompt = 'x'*23993+'МАРКЕР'
+            run_id = store.begin_run(prompt,'claude',requested_model='sonnet')
+            store.update_run(run_id,'failed',ended_at=1,model='claude-model')
+            store.begin_run('Other','codex')
+            rows = store.history(10,0,query='маркер',state='failed',coordinator='claude')
+            self.assertEqual([row['id'] for row in rows],[run_id])
+            self.assertEqual(len(rows[0]['preview']),240)
+            self.assertNotIn('prompt',rows[0])
+            self.assertEqual(store.history(10,0,query='CLAUDE-MODEL')[0]['id'],run_id)
+            status, body = self.request('GET','/api/run?run='+run_id)
+            self.assertEqual(status,200)
+            self.assertEqual(json.loads(body)['prompt'],prompt)
+            self.assertEqual(self.request('GET','/api/run?run=missing')[0],404)
+
     def setUp(self):
         self.dashboard = Dashboard()
         self.server = ObservedServer(("127.0.0.1", 0), handler(self.dashboard))

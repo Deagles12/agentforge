@@ -96,12 +96,14 @@ class Store:
             db.execute("INSERT INTO events(run_id,at,source,level,type,message) VALUES(?,?,?,?,?,?)",
                        (run_id,time.time(),source,level,kind,str(message)[:8000]))
 
-    def events(self, *, after=None, before=None, run_id=None, task_id=None, limit=100):
+    def events(self, *, after=None, before=None, run_id=None, task_id=None, limit=100, errors=False):
         clauses, args = [], []
         for condition, value in [('id>?', after), ('id<?', before), ('run_id=?', run_id), ('task_id=?', task_id)]:
             if value is not None:
                 clauses.append(condition)
                 args.append(value)
+        if errors:
+            clauses.append("level='error'")
         where = ' WHERE ' + ' AND '.join(clauses) if clauses else ''
         order = 'ASC' if after is not None else 'DESC'
         with self.connect() as db:
@@ -194,6 +196,27 @@ class Store:
             row['usage'] = json.loads(row['usage']) if row['usage'] else None
         return rows
 
+    def history(self, limit, offset, *, query='', state='', coordinator='', since=None, until=None):
+        query = query.casefold()
+        with self.connect() as db:
+            return [dict(row) for row in db.execute('''SELECT id,state,coordinator,model,requested_model,
+                started_at,ended_at,substr(prompt,1,240) preview FROM runs
+                WHERE (?='' OR instr(casefold(prompt),?)>0 OR instr(casefold(COALESCE(model,'')),?)>0
+                    OR instr(casefold(COALESCE(requested_model,'')),?)>0)
+                AND (?='' OR state=?) AND (?='' OR coordinator=?)
+                AND (? IS NULL OR started_at>=?) AND (? IS NULL OR started_at<?)
+                ORDER BY started_at DESC,id DESC LIMIT ? OFFSET ?''',
+                (query,query,query,query,state,state,coordinator,coordinator,since,since,until,until,limit,offset))]
+
+    def run_detail(self, run_id):
+        with self.connect() as db:
+            row = db.execute('SELECT * FROM runs WHERE id=?',(run_id,)).fetchone()
+        if row is None:
+            return None
+        result = dict(row)
+        result['usage'] = json.loads(result['usage']) if result['usage'] else None
+        return result
+
     def tasks(self, limit=50, offset=0, run_id=None, query='', state='', oldest=False, *, model=None, executions=False):
         filters = {
             'running': "status IN ('starting','running')",
@@ -256,6 +279,13 @@ class Store:
                 SUM(reviewed) AS reviewed,SUM(accepted) AS accepted,SUM(rework) AS rework,
                 SUM(attempts > 1) AS retried,SUM(status IN ('failed','validation_failed')) AS failed
                 FROM tasks WHERE (? IS NULL OR run_id=?) GROUP BY model ORDER BY tasks DESC''',(run_id,run_id))]
+
+    def catalog_stats(self):
+        with self.connect() as db:
+            return {row['model']:dict(row) for row in db.execute('''SELECT model,COUNT(*) tasks,
+                SUM(reviewed) reviewed,SUM(accepted) accepted,
+                SUM(status IN ('failed','validation_failed')) failed,
+                AVG(ended_at-started_at) duration FROM tasks WHERE model IS NOT NULL GROUP BY model''')}
 
     def coordinator_analytics(self, run_id=None):
         with self.connect() as db:

@@ -35,6 +35,7 @@
     <label>Effort <select id="run-effort"><option value="">Стандартний</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option><option>max</option></select></label>
     <label>Воркери <select id="run-workers"><option>1</option><option>2</option><option selected>3</option><option>4</option><option>5</option></select></label>
     </div>
+    <small id="run-worker-models"></small>
     <label id="anthropic-consent" hidden><input id="anthropic-approved" type="checkbox"> <span id="anthropic-consent-text"></span></label>
     <label class="consent"><input id="consent" type="checkbox"> Дозволяю передати потрібні файли безкоштовним воркерам OpenRouter.</label>
     <div class="heading"><small id="run-hint"></small><div class="row"><button id="stop" type="button" disabled>Зупинити</button><button id="start" class="primary" type="submit"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m10 8 6 4-6 4z"/></svg>Виконати</button></div></div>
@@ -109,7 +110,21 @@
     </section>
   </div>
   <section id="usage" class="panel" hidden><div class="heading"><h1>Використання</h1><select id="usage-run" aria-label="Сесія для аналітики"></select></div><div id="usage-body"></div></section>
-  <section id="history" class="panel" hidden><div class="heading"><h1>Історія сесій</h1></div><div id="run-list"></div><button id="more-runs">Більше сесій</button><section id="run-detail" hidden></section></section>
+  <section id="history" class="panel" hidden>
+    <div class="heading"><h1>Історія сесій</h1><button id="history-reload" type="button">Оновити</button></div>
+    <div class="row history-filters">
+      <input id="history-query" type="search" maxlength="200" aria-label="Пошук за промптом або моделлю" placeholder="Пошук за промптом або моделлю">
+      <select id="history-coordinator" aria-label="Координатор"><option value="">Усі координатори</option><option value="codex">Codex</option><option value="claude">Claude Code</option></select>
+      <select id="history-state" aria-label="Статус"><option value="">Усі статуси</option><option value="completed">Завершені</option><option value="failed">Помилки</option><option value="cancelled">Скасовані</option><option value="interrupted">Перервані</option><option value="running">Активні</option></select>
+      <label>Дата <input id="history-date" type="date"></label>
+    </div>
+    <div id="run-list"></div><button id="more-runs" type="button" hidden>Старіші сесії</button>
+    <section id="run-detail" hidden>
+      <div class="heading"><h2 id="history-title">Деталі сесії</h2><div class="row"><button id="history-copy" type="button">Копіювати промпт</button><button id="history-repeat" type="button">Повторити завдання</button></div></div>
+      <div id="history-tabs" class="row" role="tablist" aria-label="Деталі сесії"></div>
+      <div id="history-content" role="tabpanel" tabindex="0"></div>
+    </section>
+  </section>
   <section id="settings" class="panel" hidden>
     <div class="heading"><h1>Налаштування</h1></div>
     <label>Координатор за замовчуванням <select id="default-coordinator"><option value="codex">Codex</option><option value="claude">Claude Code</option></select></label>
@@ -137,8 +152,10 @@
     <dl id="health"></dl>
     <h2>Воркери OpenRouter</h2>
     <div class="row"><label>Воркери <input id="max-workers" type="number" min="1" max="5"></label><label>Повтори <input id="retries" type="number" min="0" max="2"></label></div>
-    <label for="allowed-models">Дозволені моделі (одна на рядок)</label>
-    <textarea id="allowed-models" rows="2" placeholder="Порожньо — усі доступні безкоштовні моделі"></textarea>
+    <h3>Безкоштовні воркери</h3>
+    <textarea id="allowed-models" hidden></textarea>
+    <div class="row"><input id="catalog-search" type="search" aria-label="Пошук моделей" placeholder="Пошук моделей"><select id="catalog-filter" aria-label="Можливості моделей"><option value="">Усі можливості</option><option value="tools">Інструменти</option><option value="vision">Зображення</option><option value="selected">Вибрані</option></select><button id="catalog-reload" type="button">Оновити каталог</button></div>
+    <small id="catalog-status" role="status"></small><div id="model-catalog"></div>
     <ul id="models"></ul><div><button id="save-settings">Зберегти налаштування</button></div>
   </section>
 </main>

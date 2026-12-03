@@ -1,3 +1,4 @@
+import {loadHistory,historyRepeat} from './history.js';
 import {$, action, api, cost, date, details, element, notice, num} from './api.js';
 import {connectEvents} from './console.js';
 import {loadTasks, stateLabel, taskLabel} from './tasks.js';
@@ -11,7 +12,6 @@ let pending = false;
 let connected = false;
 let timer;
 let statusLoading = false;
-let runsOffset = 0;
 let splitConsole = false;
 const activeStates = ['starting','running','stopping'];
 const active = () => activeStates.includes(status?.run?.state);
@@ -181,9 +181,9 @@ function route(next, load = true) {
   }
   $('desk').classList.toggle('single',next!=='console' || !splitConsole);
   $('console-tasks').setAttribute('aria-pressed',String(splitConsole));
-  if (next==='history') action(async () => { runsOffset=0; await loadHistory(); })();
+  if (next==='history') action(()=>loadHistory())();
   if (next==='usage') action(loadUsage)();
-  if (next==='settings') action(()=>loadModelCatalog())();
+  if (next==='settings') { action(()=>loadModelCatalog())(); action(()=>loadWorkerCatalog())(); }
   if (next==='tasks' || next==='console' && splitConsole) action(loadTasks)();
   if (next==='overview' && connected) updateOverview();
   if (next==='agents' && load) action(()=>refreshAgents(status))();
@@ -322,7 +322,9 @@ async function loadSetup(withDiagnostics = false) {
     setup.claude_authenticated?'Вхід підтверджено · '+setup.claude_auth_method:setup.claude_error || (setup.claude_installed?'Перевір вхід Claude':'CLI відсутній'),mcp].filter(Boolean).join(' · ');
   $('max-workers').value = setup.max_workers ?? '';
   $('retries').value = setup.retries ?? '';
-  $('allowed-models').value = (setup.allowed_models || []).join('\n');
+  if (!workerSelectionDirty) $('allowed-models').value = (setup.allowed_models || []).join('\n');
+  renderWorkerCatalog();
+  $('run-worker-models').textContent = chosenWorkers().length ? chosenWorkers().join(' · ') : 'Автоматичний вибір безкоштовних воркерів';
   $('open-workspace').disabled = !setup.workspace_ready;
   components();
   controls();
@@ -446,11 +448,66 @@ $('save-key').onclick = action(async () => {
   await loadSetup(true);
   notice('Ключ збережено.');
 });
+let workerCatalog;
+let workerCatalogRequest;
+let workerSelectionDirty = false;
+const chosenWorkers = () => $('allowed-models').value.split('\n').map(row=>row.trim()).filter(Boolean);
+function renderWorkerCatalog() {
+  const selected = new Set(chosenWorkers());
+  const query = $('catalog-search').value.trim().toLowerCase();
+  const filter = $('catalog-filter').value;
+  const rows = [...(workerCatalog || [])];
+  for (const id of selected) if (!rows.some(row=>row.id===id)) rows.push({id,name:id});
+  const visible = rows.filter(row=>[row.name,row.id,row.developer].join(' ').toLowerCase().includes(query) &&
+    (!filter || (filter==='selected'?selected.has(row.id):row[filter]===true)));
+  $('model-catalog').replaceChildren(...visible.map(row=>{
+    const label=element('label',null,'catalog-model');
+    const checkbox=element('input');
+    checkbox.type='checkbox';
+    checkbox.checked=selected.has(row.id);
+    checkbox.onchange=()=>{
+      const next=new Set(chosenWorkers());
+      if (checkbox.checked) next.add(row.id); else next.delete(row.id);
+      $('allowed-models').value=[...next].join('\n');
+      workerSelectionDirty = true;
+      if (filter==='selected') renderWorkerCatalog();
+      $('catalog-status').textContent=next.size ? next.size+' вибрано' : 'Автоматичний вибір';
+    };
+    const summary=element('div');
+    summary.append(element('strong',row.name),element('small',row.id));
+    const ability = [row.tools===true?'Інструменти':null,row.vision===true?'Зображення':null].filter(Boolean).join(' · ');
+    const stats=row.stats;
+    summary.append(element('small',[row.context!=null?num(row.context)+' контекст':null,ability,
+      stats?.reviewed?stats.accepted+'/'+stats.reviewed+' прийнято':null,
+      stats?num(stats.failed)+' помилок':null,stats?.duration!=null?Math.round(stats.duration)+' с у середньому':null,
+      'Маршрут перевіряється під час запуску'].filter(Boolean).join(' · ')));
+    label.append(checkbox,summary);
+    return label;
+  }));
+  if (!visible.length) $('model-catalog').append(element('small','Моделей за цими умовами немає.'));
+}
+async function loadWorkerCatalog(force=false) {
+  if (workerCatalog && !force) return;
+  if (workerCatalogRequest) return workerCatalogRequest;
+  $('catalog-status').textContent='Завантаження каталогу…';
+  workerCatalogRequest=(async()=>{
+    try {
+      workerCatalog=await api('model-catalog');
+      $('catalog-status').textContent=workerCatalog.length+' безкоштовних моделей · '+chosenWorkers().length+' вибрано';
+    } catch(error) { $('catalog-status').textContent=error.message; }
+    finally { workerCatalogRequest=null;renderWorkerCatalog(); }
+  })();
+  return workerCatalogRequest;
+}
+$('catalog-search').oninput=renderWorkerCatalog;
+$('catalog-filter').onchange=renderWorkerCatalog;
+$('catalog-reload').onclick=action(()=>loadWorkerCatalog(true));
 $('save-settings').onclick = action(async () => {
   await api('settings',{
     max_workers:$('max-workers').valueAsNumber,retries:$('retries').valueAsNumber,
     allowed_models:$('allowed-models').value.split('\n').map(value => value.trim()).filter(Boolean),
   });
+  workerSelectionDirty = false;
   await loadSetup();
   notice('Налаштування збережено.');
 });
@@ -463,34 +520,13 @@ setInterval(() => {
   $('time').textContent = [Math.floor(seconds/3600),Math.floor(seconds/60)%60,seconds%60].map(n=>String(n).padStart(2,'0')).join(':');
 },1000);
 
-async function loadHistory() {
-  const runs = await api('runs?limit=31&offset='+runsOffset);
-  if (!runsOffset) $('run-list').replaceChildren();
-  if (!runs.length && !runsOffset) $('run-list').append(element('p','Збережених сесій ще немає.'));
-  for (const run of runs.slice(0,30)) {
-    const button = element('button',null,'record');
-    button.append(element('strong',run.prompt),element('span',stateLabel(run.state)),element('small',date(run.started_at)));
-    button.onclick = action(async () => {
-      const [tasks,events] = await Promise.all([
-        api('tasks?limit=30&run='+run.id),api('events?limit=50&run='+run.id),
-      ]);
-      const panel = $('run-detail');
-      panel.hidden = false;
-      panel.replaceChildren(element('h2',run.prompt),details([
-        ['Стан',stateLabel(run.state)],['ID',run.id],['Початок',date(run.started_at)],['Завершення',date(run.ended_at)],
-        ['Координатор',coordinatorName(run.coordinator)],['Модель',run.model],['Запитана модель',run.requested_model],['Effort',run.effort],
-        ['Спосіб входу',run.auth_method],['Вхід / вихід',num(run.usage?.input_tokens)+' / '+num(run.usage?.output_tokens)],
-        ['Оцінка вартості координатора',cost(run.usage?.cost_usd)],['Результат',run.result],
-      ]));
-      for (const task of tasks) panel.append(element('p',task.title+' · '+taskLabel(task)));
-      const pre = element('pre',events.map(event=>date(event.at)+' ['+event.source+'] '+event.message).join('\n'));
-      panel.append(pre);
-    });
-    $('run-list').append(button);
-  }
-  $('more-runs').disabled = runs.length <= 30;
-}
-$('more-runs').onclick = action(async () => { runsOffset += 30; await loadHistory(); });
+historyRepeat(run=>{
+  route('overview');
+  $('prompt').value=run.prompt;
+  $('prompt').dispatchEvent(new Event('input'));
+  $('prompt').focus();
+});
+
 let usageTicket = 0;
 async function loadUsage() {
   const ticket = ++usageTicket;

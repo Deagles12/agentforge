@@ -27,12 +27,13 @@ from .providers import discover_models
 from .process_tree import WorkspaceLock
 from .coordinators import COORDINATORS, CoordinatorOptions
 from .diagnostics import trace
+from .model_catalog import free_catalog
 
 ASSETS = Path(__file__).with_name("web_assets")
 STATIC = {'/': ('index.html','text/html'), '/app.css': ('app.css','text/css'),
           '/app.js': ('js/app.js','text/javascript')}
 STATIC.update({'/js/' + name: ('js/' + name,'text/javascript')
-               for name in ('app.js','api.js','console.js','tasks.js','overview.js','agents.js','icons.js')})
+               for name in ('app.js','api.js','console.js','tasks.js','overview.js','agents.js','icons.js','history.js')})
 
 
 class Dashboard:
@@ -299,7 +300,7 @@ def handler(dashboard: Dashboard):
 
         def log_request(self, code='-', size='-'):
             path = self.path.partition('?')[0]
-            routes = {'status','setup','diagnostics','stream','events','tasks','task','overview','usage',
+            routes = {'status','setup','diagnostics','stream','events','tasks','task','overview','usage','history','model-catalog',
                       'coordinator-usage','runs','logs','run','run/stop','run/queue','key','settings',
                       'claude/account','claude/models','task/action','task/open','workspace/open','start','pause','stop'}
             trace('http.response',method=self.command if self.command in ('GET','POST') else 'other',
@@ -377,9 +378,11 @@ def handler(dashboard: Dashboard):
                     self.json(200, dashboard.logs(parse_qs(url.query).get("task", [None])[0]))
                 elif url.path == '/api/diagnostics':
                     self.json(200,dashboard.diagnostics())
+                elif url.path == '/api/model-catalog':
+                    self.json(200,free_catalog(dashboard.agent.store.catalog_stats() if dashboard.agent else {}))
                 elif url.path == '/api/claude/account':
                     self.json(200,dashboard.claude_account())
-                elif url.path in {'/api/events','/api/stream','/api/runs','/api/tasks','/api/task','/api/usage','/api/overview','/api/coordinator-usage'}:
+                elif url.path in {'/api/events','/api/stream','/api/runs','/api/history','/api/run','/api/tasks','/api/task','/api/usage','/api/overview','/api/coordinator-usage'}:
                     store = dashboard.agent.store if dashboard.agent else None
                     limit = min(200,max(1,int(value('limit',50))))
                     offset = max(0,int(value('offset',0)))
@@ -392,7 +395,14 @@ def handler(dashboard: Dashboard):
                     elif url.path == '/api/events':
                         after, before = value('after'),value('before')
                         self.json(200,store.events(after=int(after) if after else None,before=int(before) if before else None,
-                                                   run_id=run_id,task_id=value('task'),limit=limit))
+                                                   run_id=run_id,task_id=value('task'),limit=limit,errors=value('errors')=='1'))
+                    elif url.path == '/api/history':
+                        self.json(200,store.history(limit,offset,query=value('q',''),state=value('state',''),
+                            coordinator=value('coordinator',''),since=float(value('since')) if value('since') else None,
+                            until=float(value('until')) if value('until') else None))
+                    elif url.path == '/api/run':
+                        row = store.run_detail(run_id)
+                        self.json(200 if row else 404,row or {'error':'Сесію не знайдено.'})
                     elif url.path == '/api/runs':
                         self.json(200,store.runs(limit,offset))
                     elif url.path == '/api/tasks':
