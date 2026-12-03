@@ -25,6 +25,7 @@ from datetime import datetime
 from .config import is_within
 from .providers import discover_models
 from .process_tree import WorkspaceLock
+from .claude_code import auth_status as claude_auth_status
 
 ASSETS = Path(__file__).with_name("web_assets")
 STATIC = {'/': ('index.html','text/html'), '/app.css': ('app.css','text/css'),
@@ -56,6 +57,7 @@ class Dashboard:
                 'allowed_models':settings.allowed_models if settings else (),
                 "git_installed":bool(shutil.which('git')),
                 "codex_installed": bool(shutil.which("codex")), "opencode_installed": bool(shutil.which("opencode")),
+                'claude_installed':bool(shutil.which('claude.exe') or shutil.which('claude')),
                 "project": str(self.project or default_path()),
                 "workspace_ready": self.agent is not None and not self.workspace_error,
                 "workspace_error": self.workspace_error}
@@ -78,7 +80,7 @@ class Dashboard:
             settings.allow_paid = False
             settings.save(self.agent.root / 'settings.json')
 
-    def start_run(self, task):
+    def start_run(self, task, coordinator='codex'):
         with self.control_lock:
             if self.run.snapshot()["state"] in ("starting", "running", "stopping"):
                 raise ValueError("A session is already active.")
@@ -90,7 +92,7 @@ class Dashboard:
                 raise ValueError("У робочій папці ще є активні задачі. Перевір журнал.")
             self.agent.pause()
             # The browser never supplies a filesystem path.
-            self.run.start(str(self.project), task)
+            self.run.start(str(self.project),task,coordinator)
 
     def task_action(self, task_id, action):
         with self.control_lock:
@@ -174,6 +176,13 @@ class Dashboard:
                 checks['codex_authenticated'] = result.returncode == 0 and 'chatgpt' in (result.stdout+result.stderr).lower()
             except (OSError, subprocess.TimeoutExpired) as exc:
                 checks['codex_error'] = redact(exc)
+        claude = shutil.which('claude.exe') or shutil.which('claude')
+        if claude:
+            try:
+                checks['claude_authenticated'],checks['claude_error'] = claude_auth_status(claude,cwd=self.project)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                checks['claude_authenticated'] = False
+                checks['claude_error'] = redact(exc)
         checks['models'] = []
         try:
             provider_status = probe_openrouter(read_key())
@@ -409,7 +418,13 @@ def handler(dashboard: Dashboard):
                             raise ValueError("Введи завдання.")
                         if data.get("approved") is not True:
                             raise ValueError("Підтвердь використання OpenRouter.")
-                        dashboard.start_run(data["task"])
+                        coordinator = data.get('coordinator','codex')
+                        if coordinator not in ('codex','claude'):
+                            raise ValueError('Невідомий координатор.')
+                        if coordinator == 'claude':
+                            dashboard.start_run(data['task'],coordinator)
+                        else:
+                            dashboard.start_run(data['task'])
                     else:
                         dashboard.run.stop()
                         if dashboard.agent:

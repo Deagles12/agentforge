@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added Claude Code as a selectable coordinator with per-session MCP, separate console events, and reported usage in session history.
+
 - Replaced the web dashboard with a full-width Swarm Control Center, task inspector, unified live console, session history, usage and settings.
 - Added durable run identity and event history, paginated REST reads and resumable server-sent events.
 - Added task retry lineage, queue controls, review and integration tracking, process-tree ownership and interrupted-session recovery.
