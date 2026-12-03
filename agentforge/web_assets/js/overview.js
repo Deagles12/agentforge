@@ -1,0 +1,377 @@
+import {$, api, cost, date, details, element, num} from './api.js';
+import {stateLabel, taskLabel} from './tasks.js';
+
+const svgNS = 'http://www.w3.org/2000/svg';
+const colors = ['#758198','#85a9d8','#e8c17b','#bca5dc','#83cba4','#f29a9e','#cf9d92','#48525e'];
+const categories = [
+  ['queued','У черзі'],['running','Виконуються'],['testing','Тестуються'],
+  ['reviewing','Очікують рев’ю'],['accepted','Прийняті'],['failed','Помилки'],
+  ['rejected','Відхилені'],['cancelled','Скасовані'],
+];
+let overview;
+let snapshot;
+let health;
+let stream = 'connecting';
+let streamAt;
+let activeComponent;
+let requestId = 0;
+let healthSignature;
+let graphSignature;
+const display = (id,value) => { if ($(id).textContent !== value) $(id).textContent = value; };
+const active = state => ['starting','running','testing'].includes(state);
+const fallback = (id,text) => $(id).replaceChildren(element('small',text));
+const modelName = value => value?.split('/').at(-1)?.replace(/:free$/,'');
+const sum = values => {
+  const known = values.filter(value => typeof value === 'number' && Number.isFinite(value));
+  return known.length ? known.reduce((a,b) => a+b,0) : null;
+};
+const ratio = (part,total) => total ? Math.round(100*part/total)+'%' : '—';
+const tokenText = source => num(source?.input_tokens)+' / '+num(source?.output_tokens);
+function duration(from,to) {
+  if (from == null) return '—';
+  const seconds = Math.max(0,Math.floor((to ?? Date.now()/1000)-from));
+  const hh = Math.floor(seconds/3600);
+  const clock = [Math.floor(seconds/60)%60,seconds%60].map(value => String(value).padStart(2,'0')).join(':');
+  return hh ? hh+':'+clock : clock;
+}
+function svg(tag,attrs) {
+  const node = document.createElementNS(svgNS,tag);
+  for (const [key,value] of Object.entries(attrs)) node.setAttribute(key,value);
+  return node;
+}
+function chart(box,label) {
+  return svg('svg',{viewBox:box,role:'img','aria-label':label});
+}
+function condition(verified,missing) {
+  return verified === true ? 'good' : verified === false || missing === true ? 'bad' : 'unknown';
+}
+function components() {
+  const h = health || {};
+  const queue = snapshot?.queue;
+  const workers = snapshot?.active || 0;
+  const mcpFailed = overview?.recent.find(row => row.source === 'mcp');
+  const mcpError = mcpFailed?.level === 'error' && mcpFailed.run_id === snapshot?.run?.id ? mcpFailed.message : null;
+  const configured = h.allowed_models || [];
+  const eligible = h.models?.filter(model => !configured.length || configured.includes(model));
+  const openrouter = h.openrouter_reachable === false || h.openrouter_key_valid === false ? 'bad'
+    : h.key_saved === false || (eligible && !eligible.length) ? 'warn'
+    : h.openrouter_key_valid && eligible?.length ? 'good' : 'unknown';
+  const checked = h.checked_at;
+  const current = observedAt;
+  return [
+    ['codex','◈','Codex',condition(h.codex_authenticated,h.codex_installed===false),
+      h.codex_authenticated?'Авторизовано в ChatGPT':h.codex_error || (h.codex_installed===false?'CLI відсутній':h.codex_authenticated===false?'Потрібен вхід у ChatGPT':'Авторизацію не перевірено'),'Виконай codex login і повтори перевірку.',checked],
+    ['openrouter','◇','OpenRouter',openrouter,
+      h.openrouter_error || h.models_error || (h.key_saved===false?'Ключ не збережено':eligible?.length?eligible.length+' безкоштовних моделей':eligible?'Немає дозволених моделей':'Доступність не перевірено'),
+      'Перевір ключ, мережу й перелік дозволених моделей у налаштуваннях.',checked],
+    ['mcp','⌘','MCP',mcpError?'bad':condition(h.mcp_connected),
+      mcpError || h.mcp_error || (h.mcp_connected?(h.mcp_tools?.length || 0)+' інструментів доступно':'Інструменти не перевірено'),
+      'Перевір журнал MCP у консолі та запусти діагностику знову.',mcpError?mcpFailed.at:checked],
+    ['opencode','›_','OpenCode',condition(h.opencode_verified,h.opencode_installed===false),
+      h.opencode_version || 'Версію CLI не перевірено','Перевір, чи команда opencode --version працює в терміналі.',checked],
+    ['git','⑂','Git',condition(h.git_verified,h.git_installed===false),h.git_version || 'Версію Git не перевірено',
+      'Перевір Git у PATH та перезапусти AgentForge.',checked],
+    ['sqlite','▤','SQLite',condition(h.sqlite_verified,h.sqlite_ready===false),h.sqlite_verified?'Читання бази працює':'Базу не перевірено',
+      'Перевір доступ до workspace/.agentforge і вільне місце на диску.',checked],
+    ['workspace','▱','Workspace',condition(h.workspace_writable,h.workspace_ready===false),
+      h.workspace_error || (h.workspace_writable?'Читання і запис працюють':'Запис не перевірено'),
+      'Перевір права запису до робочої папки.',checked],
+    ['scheduler','◷','Планувальник',queue==='paused' && active(snapshot?.run?.state)?'warn':queue==='running' && workers?'good':'unknown',
+      queue==='paused'?'Чергу призупинено':workers?workers+' активних задач':'Немає активних задач',
+      'Перевір стан черги та останні події в консолі.',current],
+    ['sse','↔','SSE',stream==='online'?'good':stream==='connecting'?'unknown':'warn',
+      stream==='online'?'Потік подій підключено':stream==='connecting'?'Підключення…':'Перепідключення · резервні запити',
+      'Перевір, чи відкрито локальний сервер AgentForge.',streamAt],
+  ];
+}
+let observedAt;
+function showComponent() {
+  const row = components().find(item => item[0] === activeComponent);
+  if (!row) return;
+  const [,,name,,description,help,at] = row;
+  display('component-name',name);
+  $('component-detail').replaceChildren(details([['Стан',description],['Перевірено',date(at)],['Дія',help]]));
+}
+function renderHealth() {
+  const rows = components();
+  const signature = JSON.stringify(rows.map(row=>row.slice(0,6)));
+  if (signature !== healthSignature) {
+    healthSignature = signature;
+    const buttons = rows.map(([key,icon,name,tone,description,,at]) => {
+      const button = element('button',null,'system-component');
+      button.type = 'button';
+      button.dataset.tone = tone;
+      button.onclick = () => {
+        activeComponent = key;
+        showComponent();
+        $('component-dialog').showModal();
+      };
+      button.append(element('strong',icon+'  '+name),element('span',description),element('small',at?date(at):'Ще не перевірено'));
+      return button;
+    });
+    $('system-components').replaceChildren(...buttons);
+  }
+  const overall = rows.some(row=>row[3]==='bad') ? ['Потрібна увага','bad']
+    : rows.every(row=>row[3]==='good' || row[0]==='scheduler' && row[3]==='unknown')
+      ? ['Усі системи працюють','good'] : ['Обмежена працездатність','warn'];
+  display('system-state',overall[0]);
+  $('system-state').dataset.tone = overall[1];
+  if ($('component-dialog').open) showComponent();
+}
+export function setOverviewHealth(value) {
+  health = value;
+  healthSignature = null;
+  renderHealth();
+}
+export function setOverviewStream(value) {
+  stream = value;
+  streamAt = Date.now()/1000;
+  healthSignature = null;
+  renderHealth();
+}
+function metricValues() {
+  const totals = overview?.totals;
+  display('workers',snapshot?.max_workers == null?'—':snapshot.active+' / '+snapshot.max_workers);
+  display('counts',totals ? num(totals.completed)+' / '+num(totals.total) : '—');
+  display('accepted-total',num(totals?.accepted));
+  display('failed-total',num(totals?.failed));
+  const input = sum([totals?.input_tokens,overview?.codex_totals?.input_tokens]);
+  const output = sum([totals?.output_tokens,overview?.codex_totals?.output_tokens]);
+  display('tokens',num(input)+' / '+num(output));
+  display('cost',cost(totals?.cost_usd));
+}
+function diagram(workers,run,openAgent,openSession) {
+  const maximum = Math.max(workers.length,snapshot?.max_workers || health?.max_workers || 0);
+  const stages = snapshot?.stages;
+  const signature = JSON.stringify([run.state,run.id,workers,stages,maximum]);
+  if (signature === graphSignature) return;
+  graphSignature = signature;
+  const focused = $('swarm').contains(document.activeElement) ? document.activeElement.dataset.nodeKey : null;
+  const graph = element('div',null,'topology');
+  const lead = element('button',null,'topology-node coordinator');
+  lead.dataset.nodeKey = 'codex';
+  lead.dataset.tone = active(run.state) ? 'good' : 'unknown';
+  lead.append(element('strong','Codex'),element('span',stateLabel(run.state)),element('small',run.prompt));
+  lead.onclick = openSession;
+  graph.append(lead);
+  if (maximum) {
+    const trunk = element('div',null,'topology-trunk');
+    trunk.dataset.flow = workers.some(worker=>active(worker.status)) ? 'active' : 'idle';
+    const junction = element('div',null,'topology-junction');
+    const row = element('div',null,'topology-workers');
+    for (let index=0; index<maximum; index++) {
+      const worker = workers[index];
+      const branch = element('div',null,'topology-branch');
+      const node = element(worker?'button':'div',null,'topology-node');
+      if (worker) {
+        node.dataset.nodeKey = worker.id;
+        node.dataset.tone = worker.reviewed && !worker.accepted ? 'bad'
+          : worker.status==='testing' || worker.status==='starting'?'warn'
+          : worker.status==='completed' && !worker.reviewed?'unknown':'good';
+        branch.dataset.flow = worker.status==='testing' || worker.status==='completed'?'returning':'active';
+        node.onclick = () => openAgent(worker.id);
+      }
+      node.append(element('strong',modelName(worker?.model) || (worker ? 'Воркер '+worker.id : 'Слот '+(index+1))),
+        element('span',worker ? taskLabel(worker) : 'Очікування'));
+      if (worker) {
+        const clock = element('small',duration(worker.started_at,worker.ended_at));
+        if (worker.started_at && worker.ended_at==null) clock.dataset.since = worker.started_at;
+        node.append(element('small',worker.title),clock,element('small',tokenText(worker)+' токенів'),element('small',worker.last_action || 'Останню дію не записано'));
+      }
+      branch.append(node);
+      row.append(branch);
+    }
+    graph.append(trunk,junction,row);
+    const validation = element('div',null,'topology-node validation');
+    validation.dataset.tone = stages?.tests_failed?'bad':workers.some(worker=>worker.status==='testing')?'warn':stages?.tests_passed?'good':'unknown';
+    validation.append(element('strong','Перевірка результатів'));
+    if (stages?.tasks) {
+      validation.append(element('small','Тести: '+stages.tests_passed+' пройдено · '+stages.tests_failed+' помилок'),
+        element('small','Рев’ю: '+stages.accepted+' / '+stages.reviewed+' прийнято · '+stages.integrated+' інтегровано'));
+    }
+    graph.append(validation);
+  }
+  $('swarm').replaceChildren(graph);
+  if (focused) [...graph.querySelectorAll('button')].find(button=>button.dataset.nodeKey===focused)?.focus({preventScroll:true});
+}
+function session(run,workers) {
+  const stages = snapshot?.stages;
+  if (!run.id) {
+    fallback('session-summary','Активної сесії немає.');
+    $('session-timeline').replaceChildren();
+    return;
+  }
+  const execution = workers.some(worker=>worker.run_id===run.id && active(worker.status));
+  const evidence = [
+    ['Запуск',run.started_at != null],
+    ['Делегування',stages?.tasks>0],
+    ['Виконання',execution || stages?.completed>0],
+    ['Тести',stages?.tests_passed>0 || stages?.tests_failed>0 || workers.some(worker=>worker.status==='testing')],
+    ['Рев’ю',stages?.reviewed>0],['Інтеграція',stages?.integrated>0],
+  ];
+  const last = evidence.reduce((step,[label,seen])=>seen?label:step,stateLabel(run.state));
+  $('session-summary').replaceChildren(element('p',run.prompt || 'Запит недоступний'),details([
+    ['Початок',date(run.started_at)],['Стан',stateLabel(run.state)],['Останній підтверджений етап',last],
+    ['Активні агенти',num(workers.filter(worker=>worker.run_id===run.id).length)],
+    ['Завершені завдання',num(stages?.completed)+' / '+num(stages?.tasks)],
+    ['Тести',stages?stages.tests_passed+' пройдено · '+stages.tests_failed+' помилок':'—'],
+  ]));
+  $('session-timeline').replaceChildren(...evidence.map(([label,seen]) => {
+    const item = element('li',label);
+    item.dataset.observed = String(Boolean(seen));
+    return item;
+  }));
+}
+export function renderOverviewStatus(value,{openAgent,openSession}) {
+  snapshot = value;
+  observedAt = Date.now()/1000;
+  const run = value.run;
+  const workers = value.agents || [];
+  display('run-state',stateLabel(run.state));
+  diagram([...workers,...(value.finished_agents || [])],run,openAgent,openSession);
+  session(run,workers);
+  renderHealth();
+  metricValues();
+  tickOverview();
+}
+export function tickOverview() {
+  const run = snapshot?.run;
+  display('session-duration',duration(run?.started_at,run?.ended_at));
+  for (const node of document.querySelectorAll('#swarm [data-since], #worker-chart [data-since]')) {
+    node.textContent = duration(Number(node.dataset.since));
+  }
+}
+function taskChart(totals) {
+  if (!totals.total) return fallback('task-chart','За цей період завдань немає.');
+  const drawing = chart('0 0 150 150','Кількість завдань: '+totals.total);
+  drawing.append(svg('circle',{cx:75,cy:75,r:57,fill:'none',stroke:'#30343c','stroke-width':15}));
+  const circumference = 2*Math.PI*57;
+  let offset = 0;
+  const legend = element('ul',null,'chart-legend');
+  categories.forEach(([key,label],index) => {
+    const count = totals[key];
+    if (!count) return;
+    const length = circumference*count/totals.total;
+    drawing.append(svg('circle',{cx:75,cy:75,r:57,fill:'none',stroke:colors[index],'stroke-width':15,
+      'stroke-dasharray':length+' '+(circumference-length),'stroke-dashoffset':-offset,transform:'rotate(-90 75 75)'}));
+    offset += length;
+    const item = element('li');
+    const swatch = svg('svg',{viewBox:'0 0 10 10','aria-hidden':'true'});
+    swatch.append(svg('circle',{cx:5,cy:5,r:4,fill:colors[index]}));
+    item.append(swatch,element('span',label),element('strong',num(count)));
+    legend.append(item);
+  });
+  const text = svg('text',{x:75,y:83,'text-anchor':'middle',class:'chart-total'});
+  text.textContent = num(totals.total);
+  drawing.append(text);
+  $('task-chart').replaceChildren(drawing,legend);
+}
+function tokenChart() {
+  if (!overview) return;
+  const metric = $('token-kind').value;
+  const source = $('token-provider').value;
+  const points = overview[source].filter(row=>row[metric]!=null).sort((a,b)=>a.at-b.at);
+  if (!points.length) return fallback('token-chart','Провайдер не повідомив токени за цей період.');
+  const max = Math.max(1,...points.map(point=>point[metric]));
+  const start = points.at(0).at;
+  const end = points.at(-1).at;
+  const drawing = chart('0 0 320 115','Використання токенів у часі');
+  for (const y of [10,40,70,100]) drawing.append(svg('line',{x1:8,x2:310,y1:y,y2:y,class:'chart-grid'}));
+  const coords = points.map((point,index)=>{
+    const x = start===end ? (points.length===1?159:8+302*index/(points.length-1)) : 8+302*(point.at-start)/(end-start);
+    return [x,100-90*point[metric]/max];
+  });
+  drawing.append(svg('polyline',{points:coords.map(pair=>pair.join(',')).join(' '),fill:'none',class:'chart-line'}));
+  coords.forEach(([x,y],index)=>{
+    const dot = svg('circle',{cx:x,cy:y,r:points.length>25?1.8:3,class:'chart-dot'});
+    const title = svg('title',{});
+    title.textContent = date(points[index].at)+' · '+num(points[index][metric]);
+    dot.append(title);
+    drawing.append(dot);
+  });
+  const range = element('div',null,'chart-range');
+  range.append(element('small',date(start)),element('small',num(sum(points.map(point=>point[metric])))+' токенів'),element('small',end!==start?date(end):''));
+  $('token-chart').replaceChildren(drawing,range);
+}
+function bar(value,max,label) {
+  const meter = element('meter');
+  meter.max = Math.max(1,max);
+  meter.value = value;
+  meter.setAttribute('aria-label',label);
+  return meter;
+}
+function workerChart() {
+  const workers = snapshot?.agents || [];
+  if (!workers.length) return fallback('worker-chart','Немає активних воркерів.');
+  const elapsed = worker => worker.started_at==null?0:Math.max(0,(Date.now()/1000)-worker.started_at);
+  const max = Math.max(...workers.map(elapsed));
+  $('worker-chart').replaceChildren(...workers.map(worker=>{
+    const row = element('div',null,'chart-row');
+    const heading = element('div',null,'heading');
+    const clock = element('small',duration(worker.started_at));
+    if (worker.started_at != null) clock.dataset.since = worker.started_at;
+    heading.append(element('strong',modelName(worker.model) || worker.id),clock);
+    const state = element('small',stateLabel(worker.status)+' · 1 поточне завдання');
+    row.append(heading,state);
+    if (worker.started_at!=null) row.append(bar(elapsed(worker),max,'Тривалість відносно найдовшого активного воркера'));
+    return row;
+  }));
+}
+function modelChart(models) {
+  if (!models.length) return fallback('model-chart','Статистики моделей за цей період немає.');
+  const maximum = Math.max(...models.map(model=>model.completed));
+  $('model-chart').replaceChildren(...models.map(model=>{
+    const row = element('div',null,'chart-row');
+    row.append(element('strong',modelName(model.model)),bar(model.completed,maximum,'Завершені завдання'),
+      element('small',num(model.completed)+' завершено · '+ratio(model.accepted,model.reviewed)+' прийнято · '+
+        ratio(model.failed,model.tasks)+' помилок · '+ratio(model.retried,model.tasks)+' повторів'),
+      element('small',num(sum([model.input_tokens,model.output_tokens]))+' токенів · '+(model.duration==null?'—':num(Math.round(model.duration))+' с у середньому')));
+    return row;
+  }));
+}
+function costChart(data) {
+  const groups = [['За сесіями',data.costs.map(row=>[row.run_id.slice(0,8),row.cost_usd])],
+    ['За моделями',data.models.filter(row=>row.cost_usd!=null).map(row=>[modelName(row.model),row.cost_usd])]];
+  if (groups.every(([,rows])=>!rows.length)) return fallback('cost-chart','Провайдер не повідомив вартість за цей період.');
+  $('cost-chart').replaceChildren(...groups.map(([label,rows])=>{
+    const section = element('div',null,'chart-row');
+    section.append(element('strong',label));
+    const max = Math.max(0,...rows.map(row=>row[1]));
+    if (!rows.length) section.append(element('small','Немає даних.'));
+    for (const [name,value] of rows) {
+      const title = element('div',null,'heading');
+      title.append(element('small',name),element('small',cost(value)));
+      section.append(title,bar(value,max,'Вартість у доларах'));
+    }
+    return section;
+  }));
+}
+export async function loadOverview() {
+  const ticket = ++requestId;
+  const data = await api('overview?period='+encodeURIComponent($('overview-period').value));
+  if (ticket!==requestId) return;
+  overview = data;
+  metricValues();
+  taskChart(data.totals);
+  tokenChart();
+  workerChart();
+  modelChart(data.models);
+  costChart(data);
+  renderHealth();
+  const events = data.recent.map(event=>{
+    const item = element('li');
+    const clock = element('time',new Date(event.at*1000).toLocaleTimeString('uk-UA'));
+    clock.dateTime = new Date(event.at*1000).toISOString();
+    const label = {
+      'run.starting':'Сесію створено','run.running':'Codex запущено',
+      'run.completed':'Сесію завершено','run.cancelled':'Сесію зупинено',
+      'run.failed':'Помилка сесії','run.interrupted':'Сесію перервано',
+    }[event.type] || event.message;
+    item.append(clock,element('span',label));
+    item.dataset.tone = event.level==='error'?'bad':['warn','warning'].includes(event.level)?'warn':'unknown';
+    return item;
+  });
+  $('overview-events').replaceChildren(...(events.length?events:[element('li','Важливих подій ще немає.')]));
+}
+$('token-provider').onchange = tokenChart;
+$('token-kind').onchange = tokenChart;

@@ -15,6 +15,7 @@ class Settings:
     preferred_providers: tuple[str, ...] = ("opencode", "openrouter", "bonsai")
     retries: int = 1
     opencode_command: str = "opencode"
+    allowed_models: tuple[str, ...] = ()
 
     def __post_init__(self):
         self.max_workers = max(1, min(5, int(self.max_workers)))

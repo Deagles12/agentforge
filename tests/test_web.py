@@ -4,9 +4,12 @@ import socket
 import json
 import threading
 import unittest
+import tempfile
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 from agentforge.web import Dashboard, handler
+from agentforge.db import Store
 
 
 class ObservedServer(ThreadingHTTPServer):
@@ -85,3 +88,54 @@ class WebTests(unittest.TestCase):
             payload = json.dumps({"task": "Example", "approved": True, "project": "D:/unrelated"})
             self.assertEqual(self.request("POST", "/api/run", payload, Origin=origin, **headers)[0], 200)
             start.assert_called_once_with("Example")
+
+    def test_sse_replays_only_events_after_last_id(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store(Path(folder)/'state.sqlite3')
+            self.dashboard.agent = Mock(store=store)
+            first = store.begin_run('Recorded')
+            earlier = store.event_cursor()
+            store.emit('mcp','mcp.tool','Replay me',run_id=first)
+            conn = HTTPConnection('127.0.0.1',self.server.server_port,timeout=3)
+            try:
+                conn.request('GET','/api/stream?after=0',headers={'Last-Event-ID':str(earlier)})
+                response = conn.getresponse()
+                self.assertEqual(response.status,200)
+                self.assertEqual(response.getheader('Content-Type'),'text/event-stream; charset=utf-8')
+                self.assertEqual(response.fp.readline(),b'retry: 1500\n')
+                self.assertEqual(response.fp.readline(),b': connected\n')
+                self.assertEqual(response.fp.readline(),b'\n')
+                self.assertEqual(response.fp.readline(),f'id: {earlier+1}\n'.encode())
+                data = json.loads(response.fp.readline()[6:])
+                self.assertEqual(data['run_id'],first)
+                self.assertEqual(data['message'],'Replay me')
+            finally:
+                conn.close()
+
+    def test_overview_uses_selected_run_and_preserves_unknown_usage(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store(Path(folder)/'state.sqlite3')
+            self.dashboard.agent = Mock(store=store)
+            first = store.begin_run('First')
+            store.update_run(first,'completed',ended_at=30,usage={'input_tokens':17,'output_tokens':3})
+            task = store.add_task('Recorded worker','Task',run_id=first)
+            store.update_task(task,status='completed',model='openrouter/fixture:free',input_tokens=8,cost_usd=0)
+            store.record_review(task,accepted=True,rework=False)
+            second = store.begin_run('Second')
+            for title in ('First active','Second active','Third active'):
+                assigned = store.add_task(title,'Task',run_id=second)
+                store.update_task(assigned,status='running')
+            self.assertEqual(len(store.dashboard_state(0)[1]),3)
+            read = lambda path: json.loads(self.request('GET',path)[1])
+            self.assertEqual(read('/api/overview')['totals']['total'],0)
+            self.dashboard.run.id = second
+            current = read('/api/overview')
+            self.assertEqual(current['totals']['running'],3)
+            self.assertIsNone(current['totals']['cost_usd'])
+            self.assertEqual(current['workers'],[])
+            all_time = read('/api/overview?period=all')
+            self.assertEqual(all_time['totals']['accepted'],1)
+            self.assertEqual(all_time['totals']['cost_usd'],0)
+            self.assertIsNone(all_time['workers'][0]['output_tokens'])
+            self.assertEqual(all_time['codex_totals']['input_tokens'],17)
+            self.assertEqual(self.request('GET','/api/overview?period=invalid')[0],400)

@@ -39,7 +39,7 @@ class OrchestratorTests(unittest.TestCase):
             with self.assertRaises(ValueError):agent.enqueue("secret","use this",context="api_key=sk-12345678901234567890")
 
     def test_worker_stdin_cannot_consume_mcp_protocol_messages(self):
-        with patch("agentforge.orchestrator.subprocess.Popen") as popen:
+        with patch("agentforge.orchestrator.ProcessTree.launch") as popen:
             launch_worker(["opencode","run"],Path.cwd(),{})
             self.assertIs(popen.call_args.kwargs["stdin"],subprocess.DEVNULL)
 

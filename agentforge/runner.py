@@ -13,44 +13,54 @@ from collections import deque
 
 from .config import validate_workspace
 from .credentials import read_key, redact
+from .process_tree import ProcessTree
 
 GUIDE = """You are the lead developer controlling AgentForge. The user explicitly
 approved using OpenRouter free models for relevant project files. Use the registered
-agentforge MCP tools; call agentforge_set_project for your current Git root and
-agentforge_models. For independent low-risk work, enqueue bounded tasks with only
-needed file paths, acceptance criteria and targeted tests. Start the queue via
+agentforge MCP tools in the fixed workspace. Call agentforge_recommend before
+choosing a route. Use scripts for deterministic work and do coupled or high-risk
+work yourself. Enqueue only bounded, independent tasks when the route is
+"worker", with only needed file paths, acceptance criteria and targeted tests.
+Use trial routes only for disposable non-private benchmarks. Start the queue via
 agentforge_start, check status with sensible waits (not a busy loop), and inspect
-the actual worktree diffs. You may use one bounded pilot task for this user-approved
-project even if quality history is sparse. Delegate independent work where helpful,
-but do not delegate deterministic commands or high-risk changes. Use at most three
-parallel workers by default. Do not share secrets, commit or push without user
+the actual worktree diffs. Do not share secrets, commit or push without user
 authorization, or overwrite unrelated uncommitted changes. Review, record actual
-acceptance with agentforge_review, integrate accepted changes and run relevant
-checks. If no eligible free model works, report the blocker and do not switch to
-paid workers. Do not claim completion until results have been verified.
+acceptance with agentforge_review, integrate accepted changes, record the applied
+result using agentforge_integrated, and run relevant
+checks. If no eligible free worker is available, continue in Codex where possible.
+Respond in the user's language. Report what was verified and what remains.
 User request:
 """
 
 
 class Run:
-    def __init__(self):
+    def __init__(self, store=None):
         self.lock = threading.Lock()
         self.state = "idle"
         self.lines = deque(maxlen=80)
         self.process = None
+        self.tree = None
         self.cancel = threading.Event()
         self.started_at = None
         self.ended_at = None
         self.usage = None
+        self.store = store
+        self.id = None
+        self.result = None
+        self.prompt = None
+        self.thread = None
 
     def snapshot(self):
         with self.lock:
-            return {"state": self.state, "log": list(self.lines), "started_at": self.started_at,
+            return {"id": self.id, "prompt": self.prompt, "state": self.state, "log": list(self.lines), "started_at": self.started_at,
                     "ended_at": self.ended_at, "usage": self.usage}
 
-    def note(self, line):
+    def note(self, line, source='codex', level='info', kind='codex.log'):
+        safe = redact(line)[:1500]
         with self.lock:
-            self.lines.append(redact(line)[:1500])
+            self.lines.append(safe)
+            if self.store and self.id:
+                self.store.emit(source,kind,safe,run_id=self.id,level=level)
 
     def start(self, path, task):
         root = validate_workspace(Path(path))
@@ -66,14 +76,18 @@ class Run:
         with self.lock:
             if self.state in ("starting", "running", "stopping"):
                 raise ValueError("A Codex session is already active.")
+            self.id = self.store.begin_run(task) if self.store else None
+            self.prompt = task
             self.state = "starting"
             self.started_at = time.time()
             self.ended_at = None
             self.usage = None
+            self.result = None
             self.lines.clear()
             self.lines.append("Перевірка авторизації Codex…")
             self.cancel.clear()
-        threading.Thread(target=self._run, args=(codex, root, task), daemon=True).start()
+            self.thread = threading.Thread(target=self._run,args=(codex,root,task),daemon=True)
+            self.thread.start()
         return root
 
     def _run(self, codex, root, task):
@@ -84,6 +98,16 @@ class Run:
             env["AGENTFORGE_PROJECT"] = str(root)
             env["AGENTFORGE_OPENROUTER_ONLY"] = "1"
             env["PYTHONPATH"] = str(Path(__file__).resolve().parent.parent)
+            if self.id:
+                env['AGENTFORGE_RUN_ID'] = self.id
+            if os.name == "nt":
+                # The standalone CLI has its own Windows sandbox. The desktop
+                # package identity and packaged shell belong to the parent.
+                env.pop("CODEX_WINDOWS_REGISTERED_CORE", None)
+                env.pop("CODEX_WINDOWS_SANDBOX_PACKAGE_FAMILY", None)
+                powershell = Path(env.get("SystemRoot", r"C:\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+                if powershell.is_file():
+                    env["CODEX_SHELL"] = str(powershell)
             auth = subprocess.run([codex, "login", "status"], env=env, cwd=root,
                                   capture_output=True, text=True, timeout=20)
             if auth.returncode or "chatgpt" not in (auth.stdout + auth.stderr).lower():
@@ -104,19 +128,26 @@ class Run:
                        "-c", "mcp_servers.agentforge.enabled=true",
                        "-c", "mcp_servers.agentforge.required=true",
                        "-c", 'mcp_servers.agentforge.default_tools_approval_mode="approve"']
+            if os.name == "nt":
+                options += ["-c", 'windows.sandbox="unelevated"']
+            if self.id:
+                options += ['-c', 'mcp_servers.agentforge.env.AGENTFORGE_RUN_ID=' + q(self.id)]
             command = [codex, *options, "-a", "never", "exec", "--ignore-user-config",
                        "--json", "--sandbox", "workspace-write"]
             with self.lock:
                 if self.cancel.is_set():
                     outcome = "cancelled"
                     return
-                self.process = subprocess.Popen(
+                self.tree = ProcessTree()
+                self.process = self.tree.launch(
                     [*command, "-"],
                     cwd=root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
                 proc = self.process
                 self.state = "running"
                 self.lines.append("Codex запущено. Очікування плану та воркерів…")
+                if self.store and self.id:
+                    self.store.update_run(self.id,self.state)
             proc.stdin.write(GUIDE + task)
             proc.stdin.close()
             for line in proc.stdout:
@@ -128,20 +159,22 @@ class Run:
                 kind = event.get("type", "")
                 item = event.get("item") or {}
                 if kind == "item.completed" and item.get("type") == "agent_message":
-                    self.note(item.get("text", ""))
+                    self.result = redact(item.get('text', ''))[:8000]
+                    self.note(self.result)
                 elif kind == "item.completed" and item.get("type") == "mcp_tool_call":
                     status = item.get("status", "")
-                    self.note(f"MCP: {item.get('tool', '')} {status}")
+                    self.note(f"MCP: {item.get('tool', '')} {status}",'mcp',
+                              'error' if status == 'failed' else 'info','mcp.tool')
                     if status == "failed":
                         error = item.get("error")
                         detail = error.get("message") if isinstance(error, dict) else error
                         if detail:
-                            self.note(f"MCP error: {detail}")
+                            self.note(f"MCP error: {detail}",'mcp','error','mcp.error')
                 elif kind == "turn.completed" and isinstance(event.get("usage"), dict):
                     with self.lock:
                         self.usage = {key: event["usage"].get(key) for key in ("input_tokens", "cached_input_tokens", "output_tokens")}
                 elif kind in ("turn.failed", "error"):
-                    self.note(event.get("message") or event.get("error") or kind)
+                    self.note(event.get("message") or event.get("error") or kind,level='error')
             code = proc.wait()
             outcome = "cancelled" if self.cancel.is_set() else ("completed" if code == 0 else "failed")
             self.note("Codex exit: " + str(code))
@@ -149,9 +182,14 @@ class Run:
             self.note("Codex: " + redact(exc))
         finally:
             with self.lock:
+                if self.tree:
+                    self.tree.close()
+                    self.tree = None
                 self.process = None
                 self.ended_at = time.time()
                 self.state = "cancelled" if self.cancel.is_set() else outcome
+                if self.store and self.id:
+                    self.store.update_run(self.id,self.state,ended_at=self.ended_at,usage=self.usage,result=self.result)
 
     def stop(self):
         with self.lock:
@@ -159,10 +197,7 @@ class Run:
                 return
             self.cancel.set()
             self.state = "stopping"
-            proc = self.process
-        if proc and proc.poll() is None:
-            if os.name == "nt":
-                subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
-                               capture_output=True, timeout=10)
-            else:
-                proc.terminate()
+            if self.store and self.id:
+                self.store.update_run(self.id,self.state,usage=self.usage,result=self.result)
+            if self.tree:
+                self.tree.close()

@@ -38,18 +38,270 @@ class Store:
                 INSERT OR IGNORE INTO control(key,value) VALUES ('queue','running');
                 INSERT OR IGNORE INTO control(key,value) VALUES ('max_workers','3');
             """)
+            db.execute("BEGIN IMMEDIATE")
             columns={row[1] for row in db.execute("PRAGMA table_info(tasks)")}
             migrations={"context":"TEXT NOT NULL DEFAULT ''","files_json":"TEXT NOT NULL DEFAULT '[]'",
                         "tests_json":"TEXT NOT NULL DEFAULT '[]'","validation_status":"TEXT NOT NULL DEFAULT 'not_requested'",
                         "reviewed":"INTEGER NOT NULL DEFAULT 0","accepted":"INTEGER NOT NULL DEFAULT 0",
-                        "rework":"INTEGER NOT NULL DEFAULT 0"}
+                        "rework":"INTEGER NOT NULL DEFAULT 0", "run_id":"TEXT",
+                        "started_at":"REAL", "ended_at":"REAL", "cached_input_tokens":"INTEGER",
+                        "worker_pid":"INTEGER", "integrated_at":"REAL", "retry_of":"TEXT", "base_commit":"TEXT"}
             for name,definition in migrations.items():
                 if name not in columns:db.execute(f"ALTER TABLE tasks ADD COLUMN {name} {definition}")
+            db.execute("""CREATE TABLE IF NOT EXISTS runs (
+                id TEXT PRIMARY KEY, prompt TEXT NOT NULL, state TEXT NOT NULL,
+                started_at REAL NOT NULL, ended_at REAL, usage TEXT, result TEXT)""")
+            existing_events = db.execute("SELECT 1 FROM sqlite_master WHERE name='events'").fetchone()
+            db.execute("""CREATE TABLE IF NOT EXISTS events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, task_id TEXT,
+                at REAL NOT NULL, source TEXT NOT NULL, level TEXT NOT NULL,
+                type TEXT NOT NULL, message TEXT NOT NULL)""")
+            if not existing_events:
+                db.execute("""INSERT INTO events(run_id,task_id,at,source,level,type,message)
+                    SELECT tasks.run_id,logs.task_id,logs.at,'worker',lower(logs.level),'worker.log',logs.message
+                    FROM logs LEFT JOIN tasks ON tasks.id=logs.task_id ORDER BY logs.id""")
+            db.execute("CREATE INDEX IF NOT EXISTS events_run ON events(run_id,id)")
+            db.execute("CREATE INDEX IF NOT EXISTS tasks_run ON tasks(run_id,created)")
+            db.execute("CREATE INDEX IF NOT EXISTS tasks_retry ON tasks(retry_of)")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS event_task_update AFTER UPDATE ON tasks BEGIN
+                INSERT INTO events(run_id,task_id,at,source,level,type,message)
+                VALUES(NEW.run_id,NEW.id,NEW.updated,
+                    CASE WHEN NEW.reviewed != OLD.reviewed OR NEW.accepted != OLD.accepted THEN 'review'
+                         WHEN NEW.validation_status != OLD.validation_status OR NEW.status='testing' THEN 'validation'
+                         ELSE 'worker' END,
+                    CASE WHEN NEW.status IN ('failed','validation_failed') THEN 'error' ELSE 'info' END,
+                    'task.changed',NEW.title || ' · ' || NEW.status);
+            END""")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS event_log_insert AFTER INSERT ON logs BEGIN
+                INSERT INTO events(run_id,task_id,at,source,level,type,message)
+                VALUES((SELECT run_id FROM tasks WHERE id=NEW.task_id),NEW.task_id,NEW.at,
+                       CASE WHEN (SELECT status FROM tasks WHERE id=NEW.task_id)='testing'
+                            THEN 'validation' ELSE 'worker' END,
+                       lower(NEW.level),'worker.log',NEW.message);
+            END""")
+
+    def emit(self, source, kind, message, *, run_id=None, level='info'):
+        with self.connect() as db:
+            db.execute("INSERT INTO events(run_id,at,source,level,type,message) VALUES(?,?,?,?,?,?)",
+                       (run_id,time.time(),source,level,kind,str(message)[:8000]))
+
+    def events(self, *, after=None, before=None, run_id=None, limit=100):
+        clauses, args = [], []
+        for condition, value in [('id>?', after), ('id<?', before), ('run_id=?', run_id)]:
+            if value is not None:
+                clauses.append(condition)
+                args.append(value)
+        where = ' WHERE ' + ' AND '.join(clauses) if clauses else ''
+        order = 'ASC' if after is not None else 'DESC'
+        with self.connect() as db:
+            rows = db.execute(f'SELECT * FROM events{where} ORDER BY id {order} LIMIT ?',
+                              (*args, max(1,min(500,limit))))
+            result = [dict(row) for row in rows]
+        return result if after is not None else result[::-1]
+
+    def event_cursor(self):
+        with self.connect() as db:
+            return db.execute('SELECT COALESCE(MAX(id),0) FROM events').fetchone()[0]
+
+    def begin_run(self, prompt):
+        run_id = uuid.uuid4().hex
+        with self.connect() as db:
+            now = time.time()
+            db.execute("INSERT INTO runs(id,prompt,state,started_at) VALUES(?,?,'starting',?)",
+                       (run_id,prompt,now))
+            db.execute("""INSERT INTO events(run_id,at,source,level,type,message)
+                         VALUES(?,?,'system','info','run.starting','Сесія створена')""",(run_id,now))
+        return run_id
+
+    def update_run(self, run_id, state, *, ended_at=None, usage=None, result=None):
+        with self.connect() as db:
+            db.execute('UPDATE runs SET state=?,ended_at=?,usage=?,result=? WHERE id=?',
+                       (state,ended_at,json.dumps(usage) if usage is not None else None,result,run_id))
+            if ended_at is not None:
+                db.execute("""UPDATE tasks SET status='cancelled',updated=?,ended_at=?,error='Session ended'
+                    WHERE run_id=? AND status IN ('queued','starting','running','testing')""",(ended_at,ended_at,run_id))
+        self.emit('system','run.' + state,state,run_id=run_id)
+
+    def runs(self, limit=50, offset=0):
+        with self.connect() as db:
+            rows = [dict(row) for row in db.execute('SELECT * FROM runs ORDER BY started_at DESC LIMIT ? OFFSET ?',
+                                                    (limit,offset))]
+        for row in rows:
+            row['usage'] = json.loads(row['usage']) if row['usage'] else None
+        return rows
+
+    def tasks(self, limit=50, offset=0, run_id=None, query='', state='', oldest=False):
+        filters = {
+            'running': "status IN ('starting','running')",
+            'reviewing': "status='completed' AND reviewed=0",
+            'accepted': 'reviewed=1 AND accepted=1',
+            'failed': "status IN ('failed','validation_failed','blocked')",
+        }
+        condition = filters.get(state, "(?='' OR status=?)")
+        status_args = () if state in filters else (state,state)
+        order = 'ASC' if oldest else 'DESC'
+        with self.connect() as db:
+            rows = db.execute(f'''SELECT * FROM tasks WHERE (? IS NULL OR run_id=?)
+                AND (instr(casefold(title),?)>0 OR instr(id,?)>0 OR ?='') AND {condition}
+                ORDER BY created {order},id LIMIT ? OFFSET ?''',
+                              (run_id,run_id,query.casefold(),query,query,*status_args,limit,offset))
+            return [dict(row) for row in rows]
+
+    def task(self, task_id):
+        if not isinstance(task_id,str):
+            raise ValueError('Unknown task id')
+        with self.connect() as db:
+            row = db.execute('SELECT * FROM tasks WHERE id=?',(task_id,)).fetchone()
+            if row is None:
+                raise ValueError('Unknown task id')
+            result = dict(row)
+            result['dependencies'] = [r[0] for r in db.execute('SELECT depends_on FROM dependencies WHERE task_id=?',(task_id,))]
+            return result
+
+    def change_task(self, task_id, action):
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute('SELECT * FROM tasks WHERE id=?',(task_id,)).fetchone()
+            if row is None:
+                raise ValueError('Unknown task id')
+            now = time.time()
+            if action == 'cancel' and row['status'] == 'queued':
+                db.execute("UPDATE tasks SET status='cancelled',updated=?,ended_at=? WHERE id=?",(now,now,task_id))
+                return task_id
+            if action != 'retry' or row['status'] not in {'failed','validation_failed','cancelled','blocked'}:
+                raise ValueError('Task state does not allow this action')
+            existing = db.execute("SELECT id FROM tasks WHERE retry_of=? AND status IN ('queued','starting','running','testing')",
+                                  (task_id,)).fetchone()
+            if existing:
+                return existing['id']
+            new_id = uuid.uuid4().hex[:12]
+            db.execute('''INSERT INTO tasks(id,title,prompt,context,files_json,tests_json,created,updated,run_id,retry_of)
+                          VALUES(?,?,?,?,?,?,?,?,?,?)''', (new_id,row['title'],row['prompt'],row['context'],
+                                                         row['files_json'],row['tests_json'],now,now,row['run_id'],task_id))
+            db.execute('INSERT INTO dependencies SELECT ?,depends_on FROM dependencies WHERE task_id=?',(new_id,task_id))
+            db.execute('INSERT INTO logs(task_id,at,level,message) VALUES(?,?,?,?)',
+                       (new_id,now,'INFO','Retry of ' + task_id))
+            return new_id
+
+    def analytics(self, run_id=None):
+        with self.connect() as db:
+            return [dict(row) for row in db.execute('''SELECT model,COUNT(*) AS tasks,
+                SUM(input_tokens) AS input_tokens,SUM(output_tokens) AS output_tokens,SUM(cost_usd) AS cost_usd,
+                SUM(cached_input_tokens) AS cached_input_tokens,
+                SUM(reviewed) AS reviewed,SUM(accepted) AS accepted,SUM(rework) AS rework,
+                SUM(attempts > 1) AS retried,SUM(status IN ('failed','validation_failed')) AS failed
+                FROM tasks WHERE (? IS NULL OR run_id=?) GROUP BY model ORDER BY tasks DESC''',(run_id,run_id))]
+
+    def overview(self, run_id=None, since=None, empty=False):
+        """Aggregate recorded results. Null usage remains null, including empty periods."""
+        task_filter = '(? IS NULL OR run_id=?) AND (? IS NULL OR created>=?) AND ?=0'
+        run_filter = '(? IS NULL OR id=?) AND (? IS NULL OR started_at>=?) AND ?=0'
+        args = (run_id,run_id,since,since,int(empty))
+        with self.connect() as db:
+            totals = dict(db.execute(f'''SELECT COUNT(*) total,
+                COUNT(CASE WHEN status='completed' THEN 1 END) completed,
+                COUNT(CASE WHEN status='completed' AND reviewed=0 THEN 1 END) reviewing,
+                COUNT(CASE WHEN status='completed' AND accepted=1 THEN 1 END) accepted,
+                COUNT(CASE WHEN status='completed' AND reviewed=1 AND accepted=0 THEN 1 END) rejected,
+                COUNT(CASE WHEN status IN ('failed','validation_failed','blocked') THEN 1 END) failed,
+                COUNT(CASE WHEN status IN ('starting','running') THEN 1 END) running,
+                COUNT(CASE WHEN status='testing' THEN 1 END) testing,
+                COUNT(CASE WHEN status='queued' THEN 1 END) queued,
+                COUNT(CASE WHEN status='cancelled' THEN 1 END) cancelled,
+                SUM(input_tokens) input_tokens,SUM(output_tokens) output_tokens,SUM(cost_usd) cost_usd
+                FROM tasks WHERE {task_filter}''',args).fetchone())
+            models = [dict(row) for row in db.execute(f'''SELECT model,COUNT(*) tasks,
+                COUNT(CASE WHEN status='completed' THEN 1 END) completed,
+                SUM(reviewed) reviewed,SUM(accepted) accepted,
+                SUM(status IN ('failed','validation_failed','blocked')) failed,
+                SUM(attempts>1 OR retry_of IS NOT NULL) retried,
+                SUM(input_tokens) input_tokens,SUM(output_tokens) output_tokens,
+                SUM(cost_usd) cost_usd,AVG(ended_at-started_at) duration
+                FROM tasks WHERE {task_filter} AND model IS NOT NULL GROUP BY model ORDER BY tasks DESC,model''',args)]
+            runs = [dict(row) for row in db.execute(f'''SELECT id,started_at,ended_at,usage FROM runs
+                WHERE {run_filter} ORDER BY started_at''',args)]
+            workers = [dict(row) for row in db.execute(f'''SELECT
+                CAST(COALESCE(ended_at,updated)/3600 AS INTEGER)*3600 at,
+                SUM(input_tokens) input_tokens,SUM(output_tokens) output_tokens,
+                SUM(cached_input_tokens) cached_input_tokens FROM tasks WHERE {task_filter}
+                AND (input_tokens IS NOT NULL OR output_tokens IS NOT NULL OR cached_input_tokens IS NOT NULL)
+                GROUP BY 1 ORDER BY 1 DESC LIMIT 168''',args)][::-1]
+            costs = [dict(row) for row in db.execute(f'''SELECT run_id,SUM(cost_usd) cost_usd
+                FROM tasks WHERE {task_filter} AND run_id IS NOT NULL AND cost_usd IS NOT NULL
+                GROUP BY run_id ORDER BY MIN(created) DESC LIMIT 12''',args)]
+            recent = [dict(row) for row in db.execute('''SELECT * FROM events WHERE type IN
+                ('run.starting','run.running','run.completed','run.cancelled','run.failed','run.interrupted','task.changed','task.integrated')
+                OR (type='worker.log' AND message='Task queued') OR level IN ('error','warning','warn')
+                ORDER BY id DESC LIMIT 80''')]
+        distinct = {}
+        for event in recent:
+            key = (event['run_id'],event['task_id'],event['type'],event['source'],event['message'])
+            distinct.setdefault(key,event)
+            if len(distinct) == 8:
+                break
+        coordinator = [dict(json.loads(row['usage']),at=row['ended_at'] or row['started_at']) for row in runs if row['usage']]
+        codex_totals = {}
+        for metric in ('input_tokens','output_tokens','cached_input_tokens'):
+            known = [row[metric] for row in coordinator if row.get(metric) is not None]
+            codex_totals[metric] = sum(known) if known else None
+        return dict(totals=totals,models=models,workers=workers,coordinator=coordinator[-168:],
+                    codex_totals=codex_totals,costs=costs,recent=list(distinct.values()))
+
+    def recover_runs(self):
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            ids = [row[0] for row in db.execute("SELECT id FROM runs WHERE state IN ('starting','running','stopping')")]
+            now = time.time()
+            for run_id in ids:
+                db.execute("UPDATE runs SET state='interrupted',ended_at=? WHERE id=?",(now,run_id))
+                db.execute("""UPDATE tasks SET status='cancelled',updated=?,ended_at=?,error='Session interrupted'
+                    WHERE run_id=? AND status IN ('queued','starting','running','testing')""",(now,now,run_id))
+                db.execute("""INSERT INTO events(run_id,at,source,level,type,message)
+                    VALUES(?,?,'system','warning','run.interrupted','Сесію перервано')""",(run_id,now))
+            if ids:
+                db.execute("UPDATE control SET value='paused' WHERE key='queue'")
+
+    def dashboard_state(self, limit):
+        with self.connect() as db:
+            rows = db.execute('SELECT status,COUNT(*) FROM tasks GROUP BY status')
+            counts = dict(rows)
+            fields = 'id,title,status,model,worktree,attempts,error,input_tokens,output_tokens,cost_usd,validation_status,reviewed,accepted,rework,created,updated,run_id,started_at,ended_at,worker_pid,integrated_at'
+            tasks = [dict(row) for row in db.execute(f'SELECT {fields} FROM tasks ORDER BY created DESC LIMIT ?',(limit,))]
+            agents = [dict(row) for row in db.execute(f"SELECT {fields} FROM tasks WHERE status IN ('starting','running','testing') ORDER BY started_at")]
+            totals = db.execute('SELECT SUM(input_tokens),SUM(output_tokens),SUM(cost_usd) FROM tasks').fetchone()
+            queue = db.execute("SELECT value FROM control WHERE key='queue'").fetchone()[0]
+            return tasks,agents,counts,dict(zip(('input_tokens','output_tokens','cost_usd'),totals)),queue
+
+    def run_stages(self, run_id):
+        if not run_id:
+            return None
+        with self.connect() as db:
+            return dict(db.execute('''SELECT COUNT(*) AS tasks,
+                COALESCE(SUM(validation_status='passed'),0) AS tests_passed,
+                COALESCE(SUM(validation_status='failed'),0) AS tests_failed,
+                  COUNT(CASE WHEN status='completed' THEN 1 END) AS completed,
+                COALESCE(SUM(reviewed),0) AS reviewed,COALESCE(SUM(accepted),0) AS accepted,
+                COUNT(integrated_at) AS integrated FROM tasks WHERE run_id=?''',(run_id,)).fetchone())
+
+    def record_integration(self, task_id):
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            now = time.time()
+            row = db.execute("SELECT run_id,integrated_at FROM tasks WHERE id=? AND status='completed' AND reviewed=1 AND accepted=1",
+                             (task_id,)).fetchone()
+            if not row:
+                raise ValueError('Only an accepted, completed task can be integrated')
+            if row['integrated_at'] is not None:
+                return
+            db.execute('UPDATE tasks SET integrated_at=?,updated=? WHERE id=?',(now,now,task_id))
+            db.execute("""INSERT INTO events(run_id,task_id,at,source,level,type,message)
+                VALUES(?,?,?,'review','info','task.integrated','Зміни інтегровано')""",(row['run_id'],task_id,now))
 
     @contextmanager
     def connect(self):
         db = sqlite3.connect(self.path, timeout=10)
         db.row_factory = sqlite3.Row
+        db.create_function('casefold',1,str.casefold,deterministic=True)
         try:
             with db:
                 yield db
@@ -57,15 +309,20 @@ class Store:
             db.close()
 
     def add_task(self, title: str, prompt: str, depends_on: list[str] | None = None,
-                 context: str = "", files: list[str] | None = None, tests: list[str] | None = None) -> str:
+                 context: str = "", files: list[str] | None = None, tests: list[str] | None = None,
+                 run_id: str | None = None) -> str:
         task_id = uuid.uuid4().hex[:12]
         now = time.time()
         with self.connect() as db:
-            db.execute("INSERT INTO tasks(id,title,prompt,context,files_json,tests_json,created,updated) VALUES(?,?,?,?,?,?,?,?)",
-                       (task_id,title,prompt,context[:8000],json.dumps((files or [])[:40]),json.dumps((tests or [])[:10]),now,now))
-        for parent in depends_on or []:
-            self.add_dependency(task_id, parent)
-        self.log(task_id, "INFO", "Task queued")
+            db.execute('BEGIN IMMEDIATE')
+            for parent in set(depends_on or []):
+                if not db.execute('SELECT 1 FROM tasks WHERE id=?',(parent,)).fetchone():
+                    raise ValueError('Unknown task dependency')
+            db.execute("INSERT INTO tasks(id,title,prompt,context,files_json,tests_json,created,updated,run_id) VALUES(?,?,?,?,?,?,?,?,?)",
+                       (task_id,title,prompt,context[:8000],json.dumps((files or [])[:40]),json.dumps((tests or [])[:10]),now,now,run_id))
+            db.executemany('INSERT INTO dependencies(task_id,depends_on) VALUES(?,?)',
+                           [(task_id,parent) for parent in set(depends_on or [])])
+            db.execute('INSERT INTO logs(task_id,at,level,message) VALUES(?,?,?,?)',(task_id,now,'INFO','Task queued'))
         return task_id
 
     def add_dependency(self, task_id: str, depends_on: str) -> None:
@@ -99,31 +356,36 @@ class Store:
             """, (limit,)).fetchall()
             return [dict(r) for r in rows]
 
-    def claim_ready_tasks(self, max_workers: int) -> list[dict]:
+    def claim_ready_tasks(self, max_workers: int, run_id=None) -> list[dict]:
         """Atomically claim queued tasks so GUI and MCP schedulers share one limit."""
         maximum = max(1, min(5, int(max_workers)))
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            active = db.execute("SELECT COUNT(*) FROM tasks WHERE status IN ('starting','running')").fetchone()[0]
+            if db.execute("SELECT value FROM control WHERE key='queue'").fetchone()[0] != 'running':
+                return []
+            active = db.execute("SELECT COUNT(*) FROM tasks WHERE status IN ('starting','running','testing')").fetchone()[0]
             slots = maximum - active
             if slots <= 0:
                 return []
             rows = db.execute("""
-                SELECT t.* FROM tasks t WHERE t.status='queued'
+                SELECT t.* FROM tasks t WHERE t.status='queued' AND (? IS NULL OR run_id=?)
                 AND NOT EXISTS (
                     SELECT 1 FROM dependencies d JOIN tasks p ON p.id=d.depends_on
                     WHERE d.task_id=t.id AND p.status!='completed'
                 ) ORDER BY t.created LIMIT ?
-            """, (slots,)).fetchall()
+            """, (run_id,run_id,slots)).fetchall()
             for row in rows:
-                db.execute("UPDATE tasks SET status='starting',updated=? WHERE id=? AND status='queued'", (time.time(),row['id']))
+                now=time.time()
+                db.execute("UPDATE tasks SET status='starting',started_at=?,updated=? WHERE id=? AND status='queued'", (now,now,row['id']))
             return [dict(r) for r in rows]
 
     def update_task(self, task_id: str, **fields) -> None:
-        allowed = {"status","model","worktree","attempts","error","input_tokens","output_tokens","cost_usd"}
+        allowed = {"status","model","worktree","attempts","error","input_tokens","output_tokens","cost_usd","cached_input_tokens","worker_pid","base_commit"}
         updates = {k:v for k,v in fields.items() if k in allowed}
         if not updates: return
         updates["updated"] = time.time()
+        if updates.get('status') in {'completed','failed','validation_failed','cancelled','blocked'}:
+            updates['ended_at'] = updates['updated']
         sql = ",".join(f"{k}=?" for k in updates)
         with self.connect() as db:
             db.execute(f"UPDATE tasks SET {sql} WHERE id=?", [*updates.values(),task_id])
@@ -163,6 +425,8 @@ class Store:
     def set_control(self, key: str, value: str) -> None:
         with self.connect() as db:
             db.execute("INSERT INTO control(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(key,value))
+        if key == 'queue':
+            self.emit('system','queue.' + value,value)
 
     def get_control(self, key: str, default: str = "") -> str:
         with self.connect() as db:
