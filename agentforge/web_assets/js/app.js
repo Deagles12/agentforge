@@ -1,7 +1,8 @@
 import {$, action, api, cost, date, details, element, notice, num} from './api.js';
 import {connectEvents} from './console.js';
-import {inspect, loadTasks, stateLabel, taskLabel} from './tasks.js';
+import {loadTasks, stateLabel, taskLabel} from './tasks.js';
 import {loadOverview, renderOverviewStatus, setOverviewHealth, setOverviewStream, tickOverview} from './overview.js';
+import {refreshAgents, selectAgent} from './agents.js';
 
 let page = 'overview';
 let setup;
@@ -19,11 +20,23 @@ const storage = {
   get(key) { try { return localStorage.getItem(key); } catch { return null; } },
   set(key,value) { try { localStorage.setItem(key,value); } catch {} },
 };
+function coordinatorOptions(coordinator) {
+  return {model:$(coordinator+'-model').value.trim(),effort:$(coordinator+'-effort').value,
+    auth:coordinator==='claude'?$('claude-auth').value:'account',api_approved:$('anthropic-approved').checked};
+}
 function controls() {
   const coordinator = $('coordinator').value;
+  const options = coordinatorOptions(coordinator);
+  const apiMode = options.auth==='api';
   const installed = setup?.[coordinator+'_installed'];
   const ready = setup?.workspace_ready && setup.key_saved && installed && setup.opencode_installed;
-  $('start').disabled = pending || active() || !connected || !ready || !$('prompt').value.trim() || !$('consent').checked;
+  $('anthropic-consent').hidden = !apiMode;
+  $('coordinator-config').textContent = [options.model || 'Стандартна модель CLI',options.effort,apiMode?'Anthropic API':'Штатний вхід'].filter(Boolean).join(' · ');
+  for (const id of ['coordinator','default-coordinator','claude-auth','claude-model','codex-model','claude-effort','codex-effort']) {
+    $(id).disabled = pending || active();
+  }
+  $('start').disabled = pending || active() || !connected || !ready || !$('prompt').value.trim() || !$('consent').checked ||
+    apiMode && (!options.api_approved || !setup?.anthropic_api_configured);
   $('stop').disabled = pending || !connected || !(active() || status?.local_scheduler) || status.run.state === 'stopping';
   $('pause').disabled = pending || !connected || !(active() || status?.local_scheduler);
   $('pause').textContent = status?.queue === 'paused' ? 'Відновити чергу' : 'Пауза черги';
@@ -32,6 +45,7 @@ function controls() {
   else if (active()) hint = 'Хід виконання видно в консолі.';
   else if (setup && !installed) hint = 'Встанови '+coordinatorName(coordinator)+' CLI та перезапусти AgentForge.';
   else if (!ready) hint = 'Перевір робочу папку, CLI та ключ у налаштуваннях.';
+  else if (apiMode && !setup?.anthropic_api_configured) hint = 'Встанови ANTHROPIC_API_KEY у середовищі AgentForge.';
   else if (!$('prompt').value.trim()) hint = 'Опиши завдання, щоб почати.';
   else if (!$('consent').checked) hint = 'Підтвердь дозвіл на використання OpenRouter.';
   $('run-hint').textContent = hint;
@@ -40,18 +54,19 @@ function setConnection(text, tone) {
   $('connection').textContent = text;
   $('connection').dataset.tone = tone;
 }
-function route(next) {
+function route(next, load = true) {
   page = next;
+  $('main').dataset.view = next;
   for (const button of $('nav').querySelectorAll('button')) {
     if (button.dataset.page === next) button.setAttribute('aria-current','page');
     else button.removeAttribute('aria-current');
   }
   const shown = {
-    overview:['system','overview-metrics','agents','session','overview-charts','recent'],
-    agents:['agents'],tasks:['desk','tasks'],console:splitConsole?['desk','console','tasks','split']:['desk','console'],
+    overview:['system','overview-metrics','agents','session','overview-charts','secondary-charts','recent'],
+    agents:['agents','agent-inspector'],tasks:['desk','tasks'],console:splitConsole?['desk','console','tasks','split']:['desk','console'],
     usage:['usage'],history:['history'],settings:['settings'],
   };
-  for (const id of ['system','overview-metrics','agents','session','overview-charts','recent','desk','console','tasks','split','usage','history','settings']) {
+  for (const id of ['system','overview-metrics','agents','session','overview-charts','secondary-charts','recent','agent-inspector','desk','console','tasks','split','usage','history','settings']) {
     $(id).hidden = !shown[next].includes(id);
   }
   $('desk').classList.toggle('single',next!=='console' || !splitConsole);
@@ -60,6 +75,7 @@ function route(next) {
   if (next==='usage') action(loadUsage)();
   if (next==='tasks' || next==='console' && splitConsole) action(loadTasks)();
   if (next==='overview' && connected) updateOverview();
+  if (next==='agents' && load) action(()=>refreshAgents(status))();
 }
 for (const button of $('nav').querySelectorAll('button')) button.onclick = () => route(button.dataset.page);
 const toggleNav = compact => {
@@ -94,7 +110,7 @@ separator.onkeydown = event => {
 };
 $('console-tasks').onclick = () => { splitConsole = !splitConsole; route('console'); };
 
-const openAgent = id => action(async () => { route('tasks'); await inspect(id); })();
+const openAgent = id => action(async () => { route('agents',false); await selectAgent(id); await refreshAgents(status); })();
 const overviewActions = {
   openAgent,
   openSession: () => {
@@ -103,6 +119,7 @@ const overviewActions = {
   },
 };
 let overviewTimer;
+let lastAgentRefresh = 0;
 function updateOverview() {
   if (overviewTimer) return;
   overviewTimer = setTimeout(() => {
@@ -124,6 +141,10 @@ async function refresh() {
     components();
     controls();
     if (page === 'overview') updateOverview();
+    if (page === 'agents' && Date.now()-lastAgentRefresh>=1500) {
+      lastAgentRefresh = Date.now();
+      action(()=>refreshAgents(status))();
+    }
     if (page === 'tasks' || page === 'console' && splitConsole) await loadTasks();
   } catch (error) {
     connected = false;
@@ -170,6 +191,11 @@ async function loadSetup(withDiagnostics = false) {
     $('health').append(element('dt',label),node);
   }
   $('models').replaceChildren(...(setup.models || []).map(model => element('li',model)));
+  const mcp = setup.mcp_connected == null?'MCP не перевірено':setup.mcp_connected?'MCP готовий':'MCP недоступний';
+  $('codex-diagnostics').textContent = [setup.codex_authenticated?'Вхід у ChatGPT підтверджено':setup.codex_error || 'Перевір вхід у ChatGPT',mcp].join(' · ');
+  $('codex-choices').replaceChildren(...(setup.codex_models || []).map(model=>new Option(model,model)));
+  $('claude-diagnostics').textContent = [setup.claude_version,
+    setup.claude_authenticated?'Вхід підтверджено · '+setup.claude_auth_method:setup.claude_error || (setup.claude_installed?'Перевір вхід Claude':'CLI відсутній'),mcp].filter(Boolean).join(' · ');
   $('max-workers').value = setup.max_workers ?? '';
   $('retries').value = setup.retries ?? '';
   $('allowed-models').value = (setup.allowed_models || []).join('\n');
@@ -187,16 +213,52 @@ function sessionOperation(fn) {
   });
 }
 $('coordinator').value = storage.get('agentforge.coordinator') === 'claude' ? 'claude' : 'codex';
+$('default-coordinator').value = $('coordinator').value;
+$('default-coordinator').onchange = () => {
+  $('coordinator').value = $('default-coordinator').value;
+  $('coordinator').onchange();
+};
 $('coordinator').onchange = () => {
   storage.set('agentforge.coordinator',$('coordinator').value);
+  $('default-coordinator').value = $('coordinator').value;
+  $('anthropic-approved').checked = false;
   setOverviewHealth(setup);
   if (status) renderOverviewStatus(status,overviewActions);
   components();
   controls();
 };
-$('start').onclick = sessionOperation(() => api('run',{
-  task:$('prompt').value,approved:$('consent').checked,coordinator:$('coordinator').value,
-}));
+for (const id of ['codex-model','codex-effort','claude-model','claude-effort','claude-auth']) {
+  const control = $(id);
+  const saved = storage.get('agentforge.'+id);
+  if (saved != null) control.value = saved;
+  control.onchange = () => {
+    if (id.endsWith('-model') && (/^sk-/i.test(control.value.trim()) || !/^[a-z0-9][a-z0-9_.:-]{0,99}$|^$/i.test(control.value.trim()))) {
+      control.value = '';
+      notice('Вкажи ідентифікатор моделі.');
+    }
+    storage.set('agentforge.'+id,control.value);
+    $('anthropic-approved').checked = false;
+    $('claude-model-list').hidden = $('claude-auth').value!=='api';
+    controls();
+  };
+}
+$('claude-model-list').hidden = $('claude-auth').value!=='api';
+$('claude-model-list').onclick = action(async () => {
+  const models = await api('claude/models',{approved:true});
+  $('claude-choices').replaceChildren(...models.map(model=>new Option(model.id,model.id)));
+  $('claude-model-status').textContent = num(models.length)+' моделей доступно';
+  const updateEffort = () => {
+    const selected = models.find(model=>model.id===$('claude-model').value);
+    for (const option of $('claude-effort').options) option.disabled = Boolean(option.value && selected?.effort.length && !selected.effort.includes(option.value));
+  };
+  $('claude-model').oninput = updateEffort;
+  updateEffort();
+});
+$('start').onclick = sessionOperation(async () => {
+  const coordinator = $('coordinator').value;
+  await api('run',{task:$('prompt').value,approved:$('consent').checked,coordinator,options:coordinatorOptions(coordinator)});
+  $('anthropic-approved').checked = false;
+});
 $('stop').onclick = sessionOperation(() => api('run/stop',{}));
 $('pause').onclick = sessionOperation(() => api('run/queue',{action:status.queue==='paused'?'resume':'pause'}));
 $('open-workspace').onclick = action(() => api('workspace/open',{}));
@@ -218,7 +280,7 @@ $('save-settings').onclick = action(async () => {
   await loadSetup();
   notice('Налаштування збережено.');
 });
-for (const id of ['prompt','consent']) $(id).addEventListener('input', controls);
+for (const id of ['prompt','consent','anthropic-approved']) $(id).addEventListener('input', controls);
 setInterval(() => {
   tickOverview();
   const run = status?.run;
@@ -242,7 +304,8 @@ async function loadHistory() {
       panel.hidden = false;
       panel.replaceChildren(element('h2',run.prompt),details([
         ['Стан',stateLabel(run.state)],['ID',run.id],['Початок',date(run.started_at)],['Завершення',date(run.ended_at)],
-        ['Координатор',coordinatorName(run.coordinator)],['Вхід / вихід',num(run.usage?.input_tokens)+' / '+num(run.usage?.output_tokens)],
+        ['Координатор',coordinatorName(run.coordinator)],['Модель',run.model],['Запитана модель',run.requested_model],
+        ['Спосіб входу',run.auth_method],['Вхід / вихід',num(run.usage?.input_tokens)+' / '+num(run.usage?.output_tokens)],
         ['Оцінка вартості координатора',cost(run.usage?.cost_usd)],['Результат',run.result],
       ]));
       for (const task of tasks) panel.append(element('p',task.title+' · '+taskLabel(task)));
@@ -260,7 +323,8 @@ async function loadUsage() {
   const chosen = select.value;
   select.replaceChildren(new Option('Усі воркери',''),...runs.map(run => new Option(date(run.started_at)+' · '+run.prompt.slice(0,75),run.id)));
   if (runs.some(run => run.id === chosen)) select.value = chosen;
-  const models = await api('usage'+(select.value ? '?run='+encodeURIComponent(select.value) : ''));
+  const filter = select.value ? '?run='+encodeURIComponent(select.value) : '';
+  const [models,coordinators] = await Promise.all([api('usage'+filter),api('coordinator-usage'+filter)]);
   const body = $('usage-body');
   const run = runs.find(candidate => candidate.id === select.value) || runs[0];
   const usage = run?.usage;
@@ -271,6 +335,23 @@ async function loadUsage() {
   ]),element('h2','Воркери · за моделлю'));
   if (!models.length) body.append(element('p','Даних про воркерів ще немає.'));
   const pct = (value,total) => total ? Math.round(100*value/total)+'%' : '—';
+  if (coordinators.length) {
+    const comparison = element('section',null,'coordinator-comparison');
+    for (const row of coordinators) {
+      const card = element('section',null,'usage-model');
+      card.append(element('h2',coordinatorName(row.coordinator)),details([
+        ['Сесій',num(row.sessions)],['Успішні',pct(row.completed,row.ended)],['Помилки',num(row.failed)],
+        ['Середня тривалість',row.duration==null?'—':num(Math.round(row.duration))+' с'],
+        ['Делеговано',num(row.delegated)],['Завершено воркерами',num(row.tasks_completed)],
+        ['Прийнято після рев’ю',pct(row.accepted,row.reviewed)],['Повторні спроби',pct(row.retried,row.delegated)],
+        ['Токени · вхід / вихід',num(row.input_tokens)+' / '+num(row.output_tokens)],
+        ['Кеш · читання / запис',num(row.cached_input_tokens)+' / '+num(row.cache_creation_input_tokens)],
+        ['Тури координатора',num(row.turns)],['Оцінка вартості',cost(row.cost_usd)],
+      ]));
+      comparison.append(card);
+    }
+    body.prepend(comparison);
+  }
   for (const model of models) {
     const section = element('section',null,'usage-model');
     section.append(element('h2',model.model || 'Модель не призначено'),details([

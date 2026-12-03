@@ -9,30 +9,33 @@
 </head>
 <body>
 <header class="top">
-  <button id="nav-toggle" aria-label="Згорнути навігацію" aria-expanded="true" type="button">☰</button>
+  <button id="nav-toggle" data-icon="menu" aria-label="Згорнути навігацію" aria-expanded="true" type="button"></button>
   <strong>AgentForge</strong>
   <span id="workspace" class="workspace">workspace</span>
   <span id="connection" role="status">Підключення…</span>
 </header>
 <nav id="nav" aria-label="Розділи">
-  <button data-page="overview"><span aria-hidden="true">▦</span><span>Огляд</span></button>
-  <button data-page="agents"><span aria-hidden="true">◇</span><span>Агенти</span></button>
-  <button data-page="tasks"><span aria-hidden="true">☷</span><span>Завдання</span></button>
-  <button data-page="console"><span aria-hidden="true">›_</span><span>Консоль</span></button>
-  <button data-page="usage"><span aria-hidden="true">▥</span><span>Використання</span></button>
-  <button data-page="history"><span aria-hidden="true">◷</span><span>Історія</span></button>
-  <button data-page="settings"><span aria-hidden="true">⚙</span><span>Налаштування</span></button>
+  <button data-page="overview"><span data-icon="overview" aria-hidden="true"></span><span>Огляд</span></button>
+  <button data-page="agents"><span data-icon="agents" aria-hidden="true"></span><span>Агенти</span></button>
+  <button data-page="tasks"><span data-icon="tasks" aria-hidden="true"></span><span>Завдання</span></button>
+  <button data-page="console"><span data-icon="terminal" aria-hidden="true"></span><span>Консоль</span></button>
+  <button data-page="usage"><span data-icon="usage" aria-hidden="true"></span><span>Використання</span></button>
+  <button data-page="history"><span data-icon="clock" aria-hidden="true"></span><span>Історія</span></button>
+  <button data-page="settings"><span data-icon="settings" aria-hidden="true"></span><span>Налаштування</span></button>
 </nav>
 <main id="main">
   <p id="notice" role="status" hidden></p>
   <section id="system" class="panel">
-    <div class="heading"><h1>Стан системи</h1><span id="system-state" role="status">Перевірка…</span></div>
+    <div class="heading"><h1>Стан системи</h1><div class="row"><span id="system-state" role="status">Перевірка…</span><small id="system-readiness"></small></div></div>
     <div id="system-components" class="system-components"></div>
+    <div id="queue-component"></div>
     <dialog id="component-dialog"><form method="dialog" class="heading"><h2 id="component-name"></h2><button>Закрити</button></form><div id="component-detail"></div><button id="component-check">Перевірити компоненти</button></dialog>
     <details id="compose">
     <summary>Нове завдання</summary>
     <div class="compose-body">
     <label>Координатор <select id="coordinator"><option value="codex">Codex</option><option value="claude">Claude Code</option></select></label>
+    <small id="coordinator-config"></small>
+    <label id="anthropic-consent" hidden><input id="anthropic-approved" type="checkbox"> Дозволяю платні запити Anthropic API для цієї сесії.</label>
     <textarea id="prompt" rows="2" maxlength="24000" aria-label="Опиши завдання" aria-describedby="run-hint" placeholder="Опиши, що потрібно створити або змінити…"></textarea>
     <label class="consent"><input id="consent" type="checkbox"> Дозволяю передати потрібні файли безкоштовним воркерам OpenRouter.</label>
     <div class="heading"><small id="run-hint"></small><div class="row"><button id="start" class="primary" disabled>Виконати</button></div></div>
@@ -43,7 +46,7 @@
     <div class="metrics">
       <div>Воркери зараз<strong id="workers">—</strong></div><div>Завершено / усі<strong id="counts">—</strong></div>
       <div>Прийнято<strong id="accepted-total">—</strong></div><div>Помилки<strong id="failed-total">—</strong></div>
-      <div>Токени · вхід / вихід<strong id="tokens">—</strong></div><div>Витрати воркерів<strong id="cost">—</strong></div>
+      <div>Токени · вхід / вихід<strong id="tokens">—</strong><div id="token-sparkline" class="sparkline"></div></div><div>Витрати воркерів<strong id="cost">—</strong></div>
       <div>Тривалість сесії<strong id="session-duration">—</strong></div>
     </div>
   </section>
@@ -55,12 +58,20 @@
     <div class="heading"><h2>Поточна сесія</h2><div class="row"><button id="pause" disabled>Пауза черги</button><button id="stop" disabled>Зупинити</button></div></div>
     <div id="session-summary"></div><ol id="session-timeline" aria-label="Етапи сесії"></ol>
   </section>
-  <section id="overview-charts" aria-label="Діаграми">
+  <section id="overview-charts" aria-label="Основні діаграми">
     <section class="panel"><h2>Стан завдань</h2><div id="task-chart"></div></section>
-    <section class="panel"><div class="heading"><h2>Використання токенів</h2><select id="token-provider" aria-label="Джерело токенів"><option value="codex">Codex</option><option value="claude">Claude Code</option><option value="workers">OpenRouter</option></select><select id="token-kind" aria-label="Тип токенів"><option value="input_tokens">Вхідні</option><option value="output_tokens">Вихідні</option><option value="cached_input_tokens">Кешовані</option></select></div><div id="token-chart"></div></section>
+    <section class="panel"><div class="heading"><h2>Використання токенів</h2><div class="row"><select id="token-provider" aria-label="Джерело токенів"><option value="codex">Codex</option><option value="claude">Claude Code</option><option value="workers">OpenRouter</option></select><select id="token-kind" aria-label="Тип токенів"><option value="input_tokens">Вхідні</option><option value="output_tokens">Вихідні</option><option value="cached_input_tokens">Кешовані</option></select></div></div><div id="token-chart"></div></section>
+  </section>
+  <section id="secondary-charts" aria-label="Додаткові діаграми">
     <section class="panel"><h2>Навантаження воркерів</h2><div id="worker-chart"></div></section>
     <section class="panel"><h2>Ефективність моделей</h2><div id="model-chart"></div></section>
     <section class="panel"><h2>Витрати за сесіями та моделями</h2><div id="cost-chart"></div></section>
+  </section>
+  <section id="agent-inspector" aria-label="Інспектор агентів" hidden>
+    <aside class="panel agent-catalog"><h2>Виконання агентів</h2><div id="agent-list" aria-label="Список агентів"></div><div class="row"><button id="agent-prev" type="button" hidden>Новіші</button><button id="agent-more" type="button" hidden>Старіші</button></div></aside>
+    <section class="panel agent-detail"><div class="heading"><h2 id="agent-title">Вибери агента</h2><button id="agent-open-worktree" type="button" hidden>Відкрити worktree</button></div><div id="agent-fields"></div></section>
+    <section class="panel agent-results"><h2>Статистика та результати</h2><div id="agent-stats"></div><h2>Історія моделі</h2><div id="agent-history"></div></section>
+    <section class="panel agent-log"><div class="heading"><h2>Журнал агента</h2><button id="agent-older" type="button" hidden>Попередні події</button></div><ol id="agent-events" tabindex="0" aria-label="Події агента"></ol></section>
   </section>
   <section id="recent" class="panel">
     <div class="heading"><h2>Остання активність</h2><button id="open-console">Відкрити консоль</button></div>
@@ -94,6 +105,24 @@
   <section id="history" class="panel" hidden><div class="heading"><h1>Історія сесій</h1></div><div id="run-list"></div><button id="more-runs">Більше сесій</button><section id="run-detail" hidden></section></section>
   <section id="settings" class="panel" hidden>
     <div class="heading"><h1>Налаштування</h1></div>
+    <label>Координатор за замовчуванням <select id="default-coordinator"><option value="codex">Codex</option><option value="claude">Claude Code</option></select></label>
+    <fieldset class="coordinator-settings">
+      <legend>Codex</legend>
+      <label>Модель <input id="codex-model" list="codex-choices" maxlength="100" placeholder="Стандартна модель CLI"></label>
+      <datalist id="codex-choices"></datalist>
+      <label>Reasoning effort <select id="codex-effort"><option value="">Стандартний</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option></select></label>
+      <small id="codex-diagnostics"></small>
+    </fieldset>
+    <fieldset class="coordinator-settings">
+      <legend>Claude Code</legend>
+      <label>Авторизація <select id="claude-auth"><option value="account">Штатний вхід Claude</option><option value="api">Anthropic API</option></select></label>
+      <label>Модель <input id="claude-model" list="claude-choices" maxlength="100" placeholder="Стандартна модель CLI"></label>
+      <datalist id="claude-choices"></datalist>
+      <label>Effort <select id="claude-effort"><option value="">Стандартний</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option><option>max</option></select></label>
+      <small id="claude-diagnostics"></small>
+      <div class="row"><button id="claude-model-list" type="button" hidden>Перевірити API і завантажити моделі</button><small id="claude-model-status"></small></div>
+    </fieldset>
+    <h2>OpenRouter</h2>
     <label for="key">Ключ OpenRouter</label>
     <div class="row"><input type="password" id="key" autocomplete="off" spellcheck="false" placeholder="Ключ OpenRouter"><button id="save-key">Зберегти</button></div>
     <div class="row"><button id="open-workspace">Відкрити робочу папку</button><button id="diagnostics">Перевірити підключення</button></div>

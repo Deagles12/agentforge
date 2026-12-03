@@ -182,3 +182,128 @@ footer { justify-content: space-between; border-top: 1px solid var(--line); font
   .topology-branch { padding: 4px 12px; margin-left: 8px; border-left: 1px solid var(--wire); }
   .topology-branch::before,.topology-branch::after { display: none; }
 }
+/* Dense monitoring layout */
+main[data-view=overview] {
+  grid-template-columns: minmax(0,1.12fr) minmax(0,1fr);
+  grid-template-areas: 'notice notice' 'system system' 'metrics metrics' 'swarm charts'
+                       'session recent' 'secondary secondary';
+  align-items: stretch;
+}
+main[data-view=overview] #notice { grid-area: notice; }
+main[data-view=overview] #system { grid-area: system; }
+main[data-view=overview] #overview-metrics { grid-area: metrics; }
+main[data-view=overview] #agents { grid-area: swarm; }
+main[data-view=overview] #overview-charts { grid-area: charts; }
+main[data-view=overview] #session { grid-area: session; }
+main[data-view=overview] #recent { grid-area: recent; }
+main[data-view=overview] #secondary-charts { grid-area: secondary; }
+main[data-view=overview] > .panel { padding: 8px; gap: 6px; }
+main[data-view=overview]:not(:has(#notice:not([hidden]))) { grid-template-rows: 0 repeat(5,auto); row-gap: 6px; }
+.top { padding-block: 6px; }
+.panel { padding: 8px; gap: 6px; }
+h1,h2 { font-size: 14px; }
+.system-components { grid-template-columns: repeat(4,minmax(0,1fr)); gap: 3px 8px; }
+.system-component {
+  grid-template-columns: 14px minmax(0,auto) minmax(0,1fr) 6px;
+  align-items: center; column-gap: 6px; min-height: 26px; padding: 2px 5px;
+  background: transparent; border-color: transparent; white-space: nowrap;
+}
+.system-component:hover:enabled { border-color: var(--line); background: var(--surface); }
+.system-component svg { margin: 0; }
+.system-component strong { font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
+.system-component span { text-align: right; overflow: hidden; text-overflow: ellipsis; }
+.system-component strong::before { display: none; }
+.system-component::after { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.system-component[data-tone=unknown] { color: var(--muted); }
+#queue-component { border-top: 1px solid var(--line); }
+#queue-component .system-component { width: 100%; text-align: left; }
+#system-readiness { padding-left: 8px; border-left: 1px solid var(--line); }
+#compose summary { padding-top: 4px; font-size: 12px; }
+.overview-filter { margin-bottom: 4px; }
+#overview-metrics .metrics > div { padding: 4px 8px; }
+#overview-metrics .metrics strong { font-size: clamp(15px,1.4vw,21px); line-height: 1.25; }
+#overview-metrics .metrics > div:has(.sparkline) { position: relative; }
+.sparkline { position: absolute; width: min(38px,24%); height: 14px; bottom: 5px; right: 5px; opacity: .55; pointer-events: none; }
+.sparkline svg { width: 100%; height: 100%; }
+.topology { width: min(100%,800px); margin-inline: auto; padding: 3px 0; }
+.topology-node { gap: 1px; padding: 4px 6px; font-size: 12px; }
+.topology-node strong { font-size: 12px; }
+.topology-node small { -webkit-line-clamp: 1; font-size: 11px; }
+.topology-node[data-tone=good]:not(.coordinator) { border-color: #547e6b; }
+.topology-node[data-tone=warn] { border-color: #8b714b; }
+.topology-node[data-tone=bad] { border-color: var(--bad); }
+.topology-node[data-tone=bad] span { color: var(--bad); }
+.topology-node.coordinator,.topology-node.validation { min-width: min(120px,100%); }
+.topology-trunk { min-height: 9px; }
+.topology-workers { padding-bottom: 7px; }
+.topology-branch { padding: 8px 3px; }
+.topology-branch::before,.topology-branch::after {
+  height: 8px; background: none;
+}
+.topology-branch::before,.topology-branch::after { box-shadow: none; }
+.topology-branch::before { border-top-color: currentColor; }
+.topology-branch::after { border-bottom-color: currentColor; }
+.topology-node::before,.topology-node::after {
+  content: ''; position: absolute; left: 50%; height: 8px; border-left: 1px solid var(--wire); pointer-events: none;
+}
+.topology-branch .topology-node::before { top: 0; }
+.topology-branch .topology-node::after { bottom: 0; }
+.topology-branch[data-flow=active] .topology-node::before { border-color: var(--good); }
+.topology-branch[data-flow=returning] .topology-node::after { border-color: var(--warn); }
+.coordinator::before,.coordinator::after,.validation::after { content: none; }
+.validation::before { height: 8px; }
+.node-metrics { display: flex; flex-wrap: wrap; justify-content: center; gap: 0 6px; }
+#overview-charts { gap: 6px; grid-template-columns: minmax(0,.95fr) minmax(0,1.05fr); }
+#overview-charts .panel { padding: 7px; }
+#overview-charts select { min-height: 24px; padding: 1px 4px; font-size: 11px; }
+#task-chart { grid-template-columns: minmax(55px,88px) minmax(0,1fr); gap: 6px; }
+#task-chart>svg,#token-chart>svg { max-height: 104px; }
+#secondary-charts { min-width: 0; display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 6px; }
+#secondary-charts .panel > div { max-height: 142px; overflow: auto; }
+#session-summary p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#session-summary dl { display: grid; grid-template-columns: auto minmax(0,1fr) auto minmax(0,1fr); column-gap: 8px; font-size: 12px; }
+#overview-events { max-height: 118px; overflow: auto; }
+#agent-inspector {
+  min-width: 0; display: grid; gap: 8px; align-items: start;
+  grid-template-columns: minmax(160px,.74fr) minmax(0,1.5fr) minmax(0,1fr);
+  grid-template-areas: 'catalog detail results' 'catalog journal results';
+}
+.agent-catalog { grid-area: catalog; }
+.agent-detail { grid-area: detail; }
+.agent-results { grid-area: results; }
+.agent-log { grid-area: journal; }
+#agent-list,#agent-history { display: grid; overflow: auto; max-height: 52vh; }
+#agent-history { max-height: 30vh; }
+.agent-record { display: grid; gap: 2px; text-align: left; border-radius: 0; background: transparent; border-width: 0 0 1px; padding: 5px 6px; overflow-wrap: anywhere; }
+.agent-record[aria-pressed=true] { background: var(--bg); box-shadow: inset 2px 0 var(--good); }
+.agent-record strong { color: var(--text); font-size: 12px; }
+.agent-record span,.agent-record small { font-size: 11px; }
+#agent-fields,#agent-stats { min-width: 0; display: grid; gap: 6px; font-size: 12px; }
+.agent-files { max-height: 105px; overflow: auto; padding-left: 18px; overflow-wrap: anywhere; }
+#agent-events { overflow: auto; max-height: 240px; padding: 4px 0; list-style: none; background: var(--bg); font: 12px/1.5 Consolas,monospace; }
+#agent-events li { display: flex; gap: 8px; padding: 2px 6px; overflow-wrap: anywhere; }
+#agent-events time { color: var(--muted); flex: 0 0 auto; }
+@media (max-width: 1100px) {
+  main[data-view=overview] { grid-template-columns: minmax(0,1fr); grid-template-areas: 'notice' 'system' 'metrics' 'swarm' 'charts' 'session' 'recent' 'secondary'; grid-template-rows: auto; }
+  main[data-view=overview]:not(:has(#notice:not([hidden]))) { grid-template-rows: auto; }
+  #agent-inspector { grid-template-columns: minmax(130px,.8fr) minmax(0,1.4fr); grid-template-areas: 'catalog detail' 'catalog results' 'journal journal'; }
+}
+@media (max-width: 720px) {
+  .system-components { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  #secondary-charts,#overview-charts { grid-template-columns: minmax(0,1fr); }
+  #agent-inspector { grid-template-columns: minmax(0,1fr); grid-template-areas: 'catalog' 'detail' 'results' 'journal'; }
+  #agent-list { max-height: 180px; }
+  #session-summary dl { grid-template-columns: auto minmax(0,1fr); }
+}
+@media (max-width: 530px) {
+  .topology-branch { padding: 3px 6px; }
+  .topology-branch .topology-node::before,.topology-branch .topology-node::after { content: none; }
+  .sparkline { display: none; }
+}
+.coordinator-settings { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; min-width: 0; border: 1px solid var(--line); border-radius: 5px; }
+.coordinator-settings legend { font-weight: 650; }
+.coordinator-settings small { flex: 1 1 220px; overflow-wrap: anywhere; }
+.coordinator-comparison { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(250px,100%),1fr)); gap: 10px; }
+.topology-node.mcp-node { margin-top: 6px; position: relative; }
+.topology-node.mcp-node::before { bottom: 100%; height: 6px; }
+.topology-node.mcp-node::after { content: none; }

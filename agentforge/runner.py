@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -15,7 +14,7 @@ from collections import deque
 from .config import validate_workspace
 from .credentials import read_key, redact
 from .process_tree import ProcessTree
-from . import claude_code
+from .coordinators import COORDINATORS, CoordinatorOptions
 
 GUIDE = """You are the lead developer controlling AgentForge. The user explicitly
 approved using OpenRouter free models for relevant project files. Use the registered
@@ -52,11 +51,16 @@ class Run:
         self.prompt = None
         self.thread = None
         self.coordinator = 'codex'
+        self.options = CoordinatorOptions()
+        self.model = None
+        self.auth_method = None
+        self.mcp_state = None
 
     def snapshot(self):
         with self.lock:
             return {"id": self.id, "prompt": self.prompt, "state": self.state, "log": list(self.lines), "started_at": self.started_at,
-                    'coordinator':self.coordinator,
+                    'coordinator':self.coordinator,'model':self.model,'requested_model':self.options.model or None,
+                    'auth_method':self.auth_method,'mcp_state':self.mcp_state,
                     "ended_at": self.ended_at, "usage": self.usage}
 
     def note(self, line, source=None, level='info', kind=None):
@@ -68,7 +72,7 @@ class Run:
             if self.store and self.id:
                 self.store.emit(source,kind,safe,run_id=self.id,level=level)
 
-    def start(self, path, task, coordinator='codex'):
+    def start(self, path, task, coordinator='codex', options=None):
         root = validate_workspace(Path(path))
         if not task.strip() or len(task) > 24000:
             raise ValueError("Enter a task of up to 24000 characters.")
@@ -76,17 +80,23 @@ class Run:
             raise ValueError("Do not include API keys in tasks.")
         if not read_key():
             raise ValueError("Save your OpenRouter API key first.")
-        if coordinator not in ('codex','claude'):
+        if coordinator not in COORDINATORS:
             raise ValueError('Unknown coordinator')
-        executable = shutil.which(coordinator+'.exe') or shutil.which(coordinator)
-        name = 'Claude Code' if coordinator == 'claude' else 'Codex'
+        adapter = COORDINATORS[coordinator]
+        options = options or CoordinatorOptions()
+        if options.auth=='api' and not os.environ.get('ANTHROPIC_API_KEY','').strip():
+            raise ValueError('Встанови ANTHROPIC_API_KEY у середовищі AgentForge.')
+        executable = adapter.detect()
+        name = adapter.name
         if not executable or not shutil.which('opencode'):
             raise ValueError(f'Встанови {name} CLI та OpenCode CLI.')
         with self.lock:
             if self.state in ("starting", "running", "stopping"):
                 raise ValueError('Сесія координатора вже активна.')
-            self.id = self.store.begin_run(task,coordinator) if self.store else None
+            self.id = self.store.begin_run(task,coordinator,requested_model=options.model or None) if self.store else None
             self.coordinator = coordinator
+            self.options = options
+            self.model = self.auth_method = self.mcp_state = None
             self.prompt = task
             self.state = "starting"
             self.started_at = time.time()
@@ -100,62 +110,28 @@ class Run:
             self.thread.start()
         return root
 
-    def _run(self, codex, root, task):
+    def _run(self, executable, root, task):
         outcome = "failed"
         config_dir = None
-        claude = self.coordinator == 'claude'
-        name = 'Claude Code' if claude else 'Codex'
+        proc = None
+        adapter = COORDINATORS[self.coordinator]
+        name = adapter.name
         try:
-            env = {k: v for k, v in os.environ.items()
-                   if k.upper() not in {"OPENAI_API_KEY", "CODEX_API_KEY", "OPENROUTER_API_KEY"}}
+            env = adapter.environment(os.environ,self.options)
             env["AGENTFORGE_PROJECT"] = str(root)
             env["AGENTFORGE_OPENROUTER_ONLY"] = "1"
             env["PYTHONPATH"] = str(Path(__file__).resolve().parent.parent)
             if self.id:
                 env['AGENTFORGE_RUN_ID'] = self.id
-            if os.name == "nt" and not claude:
-                # The standalone CLI has its own Windows sandbox. The desktop
-                # package identity and packaged shell belong to the parent.
-                env.pop("CODEX_WINDOWS_REGISTERED_CORE", None)
-                env.pop("CODEX_WINDOWS_SANDBOX_PACKAGE_FAMILY", None)
-                powershell = Path(env.get("SystemRoot", r"C:\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-                if powershell.is_file():
-                    env["CODEX_SHELL"] = str(powershell)
-            if claude:
-                authenticated,error = claude_code.auth_status(codex,cwd=root,env=env,timeout=20)
-                if not authenticated:
-                    self.note(error,level='error')
-                    return
-            else:
-                auth = subprocess.run([codex, 'login', 'status'],env=env,cwd=root,
-                                      capture_output=True,text=True,timeout=20)
-                if auth.returncode or 'chatgpt' not in (auth.stdout + auth.stderr).lower():
-                    self.note('Sign into your own ChatGPT account using codex login, then retry.',level='error')
-                    return
-            if self.cancel.is_set():
-                outcome = "cancelled"
+            ok, auth = adapter.check_auth(executable,root,env,self.options)
+            if not ok:
+                self.note(auth,level='error')
                 return
-            # Override only this invocation; leave the user's global MCP configuration intact.
-            q = lambda value: json.dumps(str(value), ensure_ascii=False)
-            options = ["-c", 'model_provider="openai"',
-                       "-c", "mcp_servers.agentforge.command=" + q(sys.executable),
-                       "-c", 'mcp_servers.agentforge.args=["-X","utf8","-m","agentforge.cli","mcp"]',
-                       "-c", "mcp_servers.agentforge.cwd=" + q(root),
-                       "-c", "mcp_servers.agentforge.env.PYTHONPATH=" + q(env["PYTHONPATH"]),
-                       "-c", "mcp_servers.agentforge.env.AGENTFORGE_PROJECT=" + q(root),
-                       "-c", 'mcp_servers.agentforge.env.AGENTFORGE_OPENROUTER_ONLY="1"',
-                       "-c", "mcp_servers.agentforge.enabled=true",
-                       "-c", "mcp_servers.agentforge.required=true",
-                       "-c", 'mcp_servers.agentforge.default_tools_approval_mode="approve"']
-            if os.name == "nt":
-                options += ["-c", 'windows.sandbox="unelevated"']
-            if self.id:
-                options += ['-c', 'mcp_servers.agentforge.env.AGENTFORGE_RUN_ID=' + q(self.id)]
-            command = [codex,*options,'-a','never','exec','--ignore-user-config',
-                       '--json','--sandbox','workspace-write','-']
-            if claude:
-                config_dir = tempfile.TemporaryDirectory(prefix='agentforge-claude-')
-                command = claude_code.command(codex,Path(config_dir.name)/'mcp.json',env)
+            self.auth_method = auth or None
+            if self.cancel.is_set():
+                return
+            config_dir = tempfile.TemporaryDirectory(prefix='agentforge-mcp-')
+            command = adapter.launch_command(executable,root,Path(config_dir.name)/'mcp.json',env,self.options)
             with self.lock:
                 if self.cancel.is_set():
                     outcome = "cancelled"
@@ -169,10 +145,10 @@ class Run:
                 self.state = "running"
                 self.lines.append(f'{name} запущено. Очікування плану та воркерів…')
                 if self.store and self.id:
-                    self.store.update_run(self.id,self.state)
+                    self.store.update_run(self.id,self.state,auth_method=self.auth_method)
             proc.stdin.write(GUIDE + task)
             proc.stdin.close()
-            claude_result = None
+            result_status = None
             tool_calls = {}
             for line in proc.stdout:
                 try:
@@ -182,33 +158,12 @@ class Run:
                     continue
                 if not isinstance(event,dict):
                     continue
-                if claude:
-                    result = claude_code.consume(self,event,tool_calls)
-                    if result is not None:
-                        claude_result = result
-                    continue
-                kind = event.get("type", "")
-                item = event.get("item") or {}
-                if kind == "item.completed" and item.get("type") == "agent_message":
-                    self.result = redact(item.get('text', ''))[:8000]
-                    self.note(self.result)
-                elif kind == "item.completed" and item.get("type") == "mcp_tool_call":
-                    status = item.get("status", "")
-                    self.note(f"MCP: {item.get('tool', '')} {status}",'mcp',
-                              'error' if status == 'failed' else 'info','mcp.tool')
-                    if status == "failed":
-                        error = item.get("error")
-                        detail = error.get("message") if isinstance(error, dict) else error
-                        if detail:
-                            self.note(f"MCP error: {detail}",'mcp','error','mcp.error')
-                elif kind == "turn.completed" and isinstance(event.get("usage"), dict):
-                    with self.lock:
-                        self.usage = {key: event["usage"].get(key) for key in ("input_tokens", "cached_input_tokens", "output_tokens")}
-                elif kind in ("turn.failed", "error"):
-                    self.note(event.get("message") or event.get("error") or kind,level='error')
+                result = adapter.parse_event(self,event,tool_calls)
+                if result is not None:
+                    result_status = result
             code = proc.wait()
             proc.stdout.close()
-            outcome = 'completed' if code == 0 and (not claude or claude_result is True) else 'failed'
+            outcome = 'completed' if code == 0 and (adapter.id=='codex' or result_status is True) else 'failed'
             self.note(f'{name} exit: {code}')
         except Exception as exc:
             self.note(name + ': ' + redact(exc),level='error')
@@ -217,11 +172,14 @@ class Run:
                 if self.tree:
                     self.tree.close()
                     self.tree = None
+                if proc is not None:
+                    proc.stdin.close()
+                    proc.stdout.close()
                 self.process = None
                 self.ended_at = time.time()
                 self.state = "cancelled" if self.cancel.is_set() else outcome
                 if self.store and self.id:
-                    self.store.update_run(self.id,self.state,ended_at=self.ended_at,usage=self.usage,result=self.result)
+                    self.store.update_run(self.id,self.state,ended_at=self.ended_at,usage=self.usage,result=self.result,model=self.model,auth_method=self.auth_method)
             if config_dir:
                 config_dir.cleanup()
 
@@ -232,6 +190,6 @@ class Run:
             self.cancel.set()
             self.state = "stopping"
             if self.store and self.id:
-                self.store.update_run(self.id,self.state,usage=self.usage,result=self.result)
+                self.store.update_run(self.id,self.state,usage=self.usage,result=self.result,model=self.model,auth_method=self.auth_method)
             if self.tree:
                 self.tree.close()

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Added coordinator adapters, model and effort settings, per-session Anthropic API consent, and separate Codex and Claude Code usage metrics.
+- Added a compact agent inspector and handled HTTP client disconnects on Windows without duplicate responses.
+
 - Added Claude Code as a selectable coordinator with per-session MCP, separate console events, and reported usage in session history.
 
 - Replaced the web dashboard with a full-width Swarm Control Center, task inspector, unified live console, session history, usage and settings.

@@ -51,8 +51,11 @@ class Store:
             db.execute("""CREATE TABLE IF NOT EXISTS runs (
                 id TEXT PRIMARY KEY, prompt TEXT NOT NULL, state TEXT NOT NULL,
                 started_at REAL NOT NULL, ended_at REAL, usage TEXT, result TEXT)""")
-            if 'coordinator' not in {row[1] for row in db.execute('PRAGMA table_info(runs)')}:
-                db.execute("ALTER TABLE runs ADD COLUMN coordinator TEXT NOT NULL DEFAULT 'codex'")
+            run_columns = {row[1] for row in db.execute('PRAGMA table_info(runs)')}
+            for name, definition in {'coordinator':"TEXT NOT NULL DEFAULT 'codex'",'requested_model':'TEXT',
+                                     'model':'TEXT','auth_method':'TEXT'}.items():
+                if name not in run_columns:
+                    db.execute(f'ALTER TABLE runs ADD COLUMN {name} {definition}')
             existing_events = db.execute("SELECT 1 FROM sqlite_master WHERE name='events'").fetchone()
             db.execute("""CREATE TABLE IF NOT EXISTS events (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, task_id TEXT,
@@ -63,7 +66,9 @@ class Store:
                     SELECT tasks.run_id,logs.task_id,logs.at,'worker',lower(logs.level),'worker.log',logs.message
                     FROM logs LEFT JOIN tasks ON tasks.id=logs.task_id ORDER BY logs.id""")
             db.execute("CREATE INDEX IF NOT EXISTS events_run ON events(run_id,id)")
+            db.execute("CREATE INDEX IF NOT EXISTS events_task ON events(task_id,id)")
             db.execute("CREATE INDEX IF NOT EXISTS tasks_run ON tasks(run_id,created)")
+            db.execute("CREATE INDEX IF NOT EXISTS tasks_model ON tasks(model,created)")
             db.execute("CREATE INDEX IF NOT EXISTS tasks_retry ON tasks(retry_of)")
             db.execute("""CREATE TRIGGER IF NOT EXISTS event_task_update AFTER UPDATE ON tasks BEGIN
                 INSERT INTO events(run_id,task_id,at,source,level,type,message)
@@ -87,9 +92,9 @@ class Store:
             db.execute("INSERT INTO events(run_id,at,source,level,type,message) VALUES(?,?,?,?,?,?)",
                        (run_id,time.time(),source,level,kind,str(message)[:8000]))
 
-    def events(self, *, after=None, before=None, run_id=None, limit=100):
+    def events(self, *, after=None, before=None, run_id=None, task_id=None, limit=100):
         clauses, args = [], []
-        for condition, value in [('id>?', after), ('id<?', before), ('run_id=?', run_id)]:
+        for condition, value in [('id>?', after), ('id<?', before), ('run_id=?', run_id), ('task_id=?', task_id)]:
             if value is not None:
                 clauses.append(condition)
                 args.append(value)
@@ -105,20 +110,20 @@ class Store:
         with self.connect() as db:
             return db.execute('SELECT COALESCE(MAX(id),0) FROM events').fetchone()[0]
 
-    def begin_run(self, prompt, coordinator='codex'):
+    def begin_run(self, prompt, coordinator='codex', *, requested_model=None):
         run_id = uuid.uuid4().hex
         with self.connect() as db:
             now = time.time()
-            db.execute("INSERT INTO runs(id,prompt,state,started_at,coordinator) VALUES(?,?,'starting',?,?)",
-                       (run_id,prompt,now,coordinator))
+            db.execute("INSERT INTO runs(id,prompt,state,started_at,coordinator,requested_model) VALUES(?,?,'starting',?,?,?)",
+                       (run_id,prompt,now,coordinator,requested_model))
             db.execute("""INSERT INTO events(run_id,at,source,level,type,message)
                          VALUES(?,?,'system','info','run.starting','Сесія створена')""",(run_id,now))
         return run_id
 
-    def update_run(self, run_id, state, *, ended_at=None, usage=None, result=None):
+    def update_run(self, run_id, state, *, ended_at=None, usage=None, result=None,model=None,auth_method=None):
         with self.connect() as db:
-            db.execute('UPDATE runs SET state=?,ended_at=?,usage=?,result=? WHERE id=?',
-                       (state,ended_at,json.dumps(usage) if usage is not None else None,result,run_id))
+            db.execute('UPDATE runs SET state=?,ended_at=?,usage=?,result=?,model=COALESCE(?,model),auth_method=COALESCE(?,auth_method) WHERE id=?',
+                       (state,ended_at,json.dumps(usage) if usage is not None else None,result,model,auth_method,run_id))
             if ended_at is not None:
                 db.execute("""UPDATE tasks SET status='cancelled',updated=?,ended_at=?,error='Session ended'
                     WHERE run_id=? AND status IN ('queued','starting','running','testing')""",(ended_at,ended_at,run_id))
@@ -132,7 +137,7 @@ class Store:
             row['usage'] = json.loads(row['usage']) if row['usage'] else None
         return rows
 
-    def tasks(self, limit=50, offset=0, run_id=None, query='', state='', oldest=False):
+    def tasks(self, limit=50, offset=0, run_id=None, query='', state='', oldest=False, *, model=None, executions=False):
         filters = {
             'running': "status IN ('starting','running')",
             'reviewing': "status='completed' AND reviewed=0",
@@ -144,9 +149,10 @@ class Store:
         order = 'ASC' if oldest else 'DESC'
         with self.connect() as db:
             rows = db.execute(f'''SELECT * FROM tasks WHERE (? IS NULL OR run_id=?)
+                AND (? IS NULL OR model=?) AND (?=0 OR model IS NOT NULL OR started_at IS NOT NULL)
                 AND (instr(casefold(title),?)>0 OR instr(id,?)>0 OR ?='') AND {condition}
                 ORDER BY created {order},id LIMIT ? OFFSET ?''',
-                              (run_id,run_id,query.casefold(),query,query,*status_args,limit,offset))
+                              (run_id,run_id,model,model,int(executions),query.casefold(),query,query,*status_args,limit,offset))
             return [dict(row) for row in rows]
 
     def task(self, task_id):
@@ -193,6 +199,31 @@ class Store:
                 SUM(reviewed) AS reviewed,SUM(accepted) AS accepted,SUM(rework) AS rework,
                 SUM(attempts > 1) AS retried,SUM(status IN ('failed','validation_failed')) AS failed
                 FROM tasks WHERE (? IS NULL OR run_id=?) GROUP BY model ORDER BY tasks DESC''',(run_id,run_id))]
+
+    def coordinator_analytics(self, run_id=None):
+        with self.connect() as db:
+            return [dict(row) for row in db.execute('''WITH sessions AS (
+                SELECT * FROM runs WHERE (? IS NULL OR id=?)
+            ), usage AS (
+                SELECT coordinator, COUNT(*) sessions, COUNT(ended_at) ended,
+                    SUM(state='completed') completed,SUM(state='failed') failed,
+                    AVG(ended_at-started_at) duration,
+                    SUM(json_extract(usage,'$.input_tokens')) input_tokens,
+                    SUM(json_extract(usage,'$.output_tokens')) output_tokens,
+                    SUM(json_extract(usage,'$.cached_input_tokens')) cached_input_tokens,
+                    SUM(json_extract(usage,'$.cache_creation_input_tokens')) cache_creation_input_tokens,
+                    SUM(json_extract(usage,'$.turns')) turns,
+                    SUM(json_extract(usage,'$.cost_usd')) cost_usd
+                FROM sessions GROUP BY coordinator
+            ), delegated AS (
+                SELECT s.coordinator,COUNT(*) delegated, SUM(t.reviewed) reviewed,
+                    SUM(t.accepted) accepted,SUM(t.attempts>1 OR t.retry_of IS NOT NULL) retried,
+                    SUM(t.status='completed') tasks_completed
+                FROM sessions s JOIN tasks t ON t.run_id=s.id GROUP BY s.coordinator
+            ) SELECT usage.*,COALESCE(delegated.delegated,0) delegated,COALESCE(delegated.reviewed,0) reviewed,
+                    COALESCE(delegated.accepted,0) accepted,COALESCE(delegated.retried,0) retried,
+                    COALESCE(delegated.tasks_completed,0) tasks_completed
+                FROM usage LEFT JOIN delegated USING (coordinator) ORDER BY coordinator''',(run_id,run_id))]
 
     def overview(self, run_id=None, since=None, empty=False):
         """Aggregate recorded results. Null usage remains null, including empty periods."""

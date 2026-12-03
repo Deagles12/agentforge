@@ -25,13 +25,13 @@ from datetime import datetime
 from .config import is_within
 from .providers import discover_models
 from .process_tree import WorkspaceLock
-from .claude_code import auth_status as claude_auth_status
+from .coordinators import COORDINATORS, CoordinatorOptions
 
 ASSETS = Path(__file__).with_name("web_assets")
 STATIC = {'/': ('index.html','text/html'), '/app.css': ('app.css','text/css'),
           '/app.js': ('js/app.js','text/javascript')}
 STATIC.update({'/js/' + name: ('js/' + name,'text/javascript')
-               for name in ('app.js','api.js','console.js','tasks.js','overview.js')})
+               for name in ('app.js','api.js','console.js','tasks.js','overview.js','agents.js','icons.js')})
 
 
 class Dashboard:
@@ -58,6 +58,7 @@ class Dashboard:
                 "git_installed":bool(shutil.which('git')),
                 "codex_installed": bool(shutil.which("codex")), "opencode_installed": bool(shutil.which("opencode")),
                 'claude_installed':bool(shutil.which('claude.exe') or shutil.which('claude')),
+                'anthropic_api_configured':bool(os.environ.get('ANTHROPIC_API_KEY','').strip()),
                 "project": str(self.project or default_path()),
                 "workspace_ready": self.agent is not None and not self.workspace_error,
                 "workspace_error": self.workspace_error}
@@ -80,7 +81,7 @@ class Dashboard:
             settings.allow_paid = False
             settings.save(self.agent.root / 'settings.json')
 
-    def start_run(self, task, coordinator='codex'):
+    def start_run(self, task, coordinator='codex', options=None):
         with self.control_lock:
             if self.run.snapshot()["state"] in ("starting", "running", "stopping"):
                 raise ValueError("A session is already active.")
@@ -92,7 +93,7 @@ class Dashboard:
                 raise ValueError("У робочій папці ще є активні задачі. Перевір журнал.")
             self.agent.pause()
             # The browser never supplies a filesystem path.
-            self.run.start(str(self.project),task,coordinator)
+            self.run.start(str(self.project),task,coordinator,options)
 
     def task_action(self, task_id, action):
         with self.control_lock:
@@ -125,7 +126,8 @@ class Dashboard:
         run = self.run.snapshot()
         finished = []
         if run['id']:
-            candidates = store.tasks(limit=self.agent.settings.max_workers,run_id=run['id'],state='completed')
+            candidates = [task for task in store.tasks(limit=20,run_id=run['id'],executions=True)
+                          if task['status'] in ('completed','failed','validation_failed','cancelled')]
             finished = candidates[:max(0,self.agent.settings.max_workers-len(agents))]
         for task in [*agents,*finished]:
             entries = store.logs(task['id'],limit=1)
@@ -176,10 +178,22 @@ class Dashboard:
                 checks['codex_authenticated'] = result.returncode == 0 and 'chatgpt' in (result.stdout+result.stderr).lower()
             except (OSError, subprocess.TimeoutExpired) as exc:
                 checks['codex_error'] = redact(exc)
-        claude = shutil.which('claude.exe') or shutil.which('claude')
+            if checks['codex_authenticated']:
+                try:
+                    checks['codex_models'] = COORDINATORS['codex'].discover_models(codex)
+                except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+                    checks['codex_models_error'] = redact(exc)
+        adapter = COORDINATORS['claude']
+        claude = adapter.detect()
+        checks['checked_at'] = time.time()
+        checks['anthropic_api_configured'] = bool(os.environ.get('ANTHROPIC_API_KEY','').strip())
         if claude:
             try:
-                checks['claude_authenticated'],checks['claude_error'] = claude_auth_status(claude,cwd=self.project)
+                checks['claude_version'] = adapter.version(claude)
+                options = CoordinatorOptions()
+                ok, detail = adapter.check_auth(claude,self.project,adapter.environment(os.environ,options),options)
+                checks['claude_authenticated'] = ok
+                checks['claude_auth_method' if ok else 'claude_error'] = detail
             except (OSError, subprocess.TimeoutExpired) as exc:
                 checks['claude_authenticated'] = False
                 checks['claude_error'] = redact(exc)
@@ -198,11 +212,16 @@ class Dashboard:
             checks['models'] = [model.id for model in models if model.provider == 'openrouter' and model.free]
         try:
             command = [sys.executable,'-X','utf8','-m','agentforge.cli','mcp']
-            request = {'jsonrpc':'2.0','id':1,'method':'tools/list'}
-            result = subprocess.run(command,input=json.dumps(request)+'\n',capture_output=True,
+            requests = [
+                {'jsonrpc':'2.0','id':1,'method':'initialize','params':{'protocolVersion':'2024-11-05','capabilities':{},'clientInfo':{'name':'AgentForge','version':'1'}}},
+                {'jsonrpc':'2.0','method':'notifications/initialized'},
+                {'jsonrpc':'2.0','id':2,'method':'tools/list'},
+            ]
+            result = subprocess.run(command,input='\n'.join(map(json.dumps,requests))+'\n',capture_output=True,
                                     encoding='utf-8',errors='replace',timeout=8)
-            tools = json.loads(result.stdout).get('result',{}).get('tools',[])
-            checks['mcp_connected'] = result.returncode == 0 and bool(tools)
+            replies = {row.get('id'):row.get('result',{}) for row in map(json.loads,result.stdout.splitlines())}
+            tools = replies.get(2,{}).get('tools',[])
+            checks['mcp_connected'] = result.returncode == 0 and bool(replies.get(1,{}).get('protocolVersion')) and bool(tools)
             checks['mcp_tools'] = [tool['name'] for tool in tools]
         except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
             checks['mcp_connected'] = False
@@ -260,6 +279,13 @@ def handler(dashboard: Dashboard):
     class Handler(BaseHTTPRequestHandler):
         timeout = 8  # Idle browser preconnections must not hold a handler forever.
 
+        def handle(self):
+            try:
+                super().handle()
+            except ConnectionError:
+                # A peer can disconnect before any request headers are read.
+                self.close_connection = True
+
         def log_message(self, *_args):
             pass
 
@@ -279,8 +305,11 @@ def handler(dashboard: Dashboard):
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("X-Frame-Options", "DENY")
             self.send_header("Content-Security-Policy", "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
-            self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.end_headers()
+                self.wfile.write(body)
+            except (ConnectionError, TimeoutError):
+                self.close_connection = True
 
         def json(self, status, data):
             self.respond(status, redact(json.dumps(data, ensure_ascii=False)).encode("utf-8"),
@@ -330,7 +359,7 @@ def handler(dashboard: Dashboard):
                     self.json(200, dashboard.logs(parse_qs(url.query).get("task", [None])[0]))
                 elif url.path == '/api/diagnostics':
                     self.json(200,dashboard.diagnostics())
-                elif url.path in {'/api/events','/api/stream','/api/runs','/api/tasks','/api/task','/api/usage','/api/overview'}:
+                elif url.path in {'/api/events','/api/stream','/api/runs','/api/tasks','/api/task','/api/usage','/api/overview','/api/coordinator-usage'}:
                     store = dashboard.agent.store if dashboard.agent else None
                     limit = min(200,max(1,int(value('limit',50))))
                     offset = max(0,int(value('offset',0)))
@@ -343,13 +372,16 @@ def handler(dashboard: Dashboard):
                     elif url.path == '/api/events':
                         after, before = value('after'),value('before')
                         self.json(200,store.events(after=int(after) if after else None,before=int(before) if before else None,
-                                                   run_id=run_id,limit=limit))
+                                                   run_id=run_id,task_id=value('task'),limit=limit))
                     elif url.path == '/api/runs':
                         self.json(200,store.runs(limit,offset))
                     elif url.path == '/api/tasks':
-                        self.json(200,store.tasks(limit,offset,run_id,value('q',''),value('state',''),value('sort')=='old'))
+                        self.json(200,store.tasks(limit,offset,run_id,value('q',''),value('state',''),value('sort')=='old',
+                                                  model=value('model'),executions=value('executions')=='1'))
                     elif url.path == '/api/task':
                         self.json(200,dashboard.task_detail(value('id')))
+                    elif url.path == '/api/coordinator-usage':
+                        self.json(200,store.coordinator_analytics(run_id))
                     elif url.path == '/api/overview':
                         period = value('period','session')
                         if period not in {'session','today','week','all'}:
@@ -373,7 +405,7 @@ def handler(dashboard: Dashboard):
             if not self.origin_allowed() or self.headers.get("X-AgentForge") != "dashboard":
                 self.json(403, {"error": "Local dashboard requests only."})
                 return
-            if self.path in {"/api/key", "/api/run", "/api/run/stop", "/api/workspace/open", '/api/task/action', '/api/run/queue','/api/settings','/api/task/open'}:
+            if self.path in {"/api/key", "/api/run", "/api/run/stop", "/api/workspace/open", '/api/task/action', '/api/run/queue','/api/settings','/api/task/open','/api/claude/models'}:
                 if self.headers.get("Origin") != "http://" + self.headers["Host"]:
                     self.json(403, {"error": "Local dashboard origin required."})
                     return
@@ -398,6 +430,14 @@ def handler(dashboard: Dashboard):
                         save_key(data["key"].strip())
                     elif self.path == '/api/settings':
                         dashboard.configure(data)
+                    elif self.path == '/api/claude/models':
+                        if data.get('approved') is not True:
+                            raise ValueError('Підтвердь запит списку моделей до Anthropic API.')
+                        key = os.environ.get('ANTHROPIC_API_KEY','').strip()
+                        if not key:
+                            raise ValueError('Встанови ANTHROPIC_API_KEY у середовищі AgentForge.')
+                        self.json(200,COORDINATORS['claude'].discover_models(key))
+                        return
                     elif self.path == '/api/task/open':
                         root = dashboard.task_worktree(dashboard.agent.store.task(data.get('id'))) if dashboard.agent else None
                         if not root or os.name != 'nt':
@@ -421,7 +461,10 @@ def handler(dashboard: Dashboard):
                         coordinator = data.get('coordinator','codex')
                         if coordinator not in ('codex','claude'):
                             raise ValueError('Невідомий координатор.')
-                        if coordinator == 'claude':
+                        if 'options' in data:
+                            options = CoordinatorOptions.read(coordinator,data['options'])
+                            dashboard.start_run(data['task'],coordinator,options)
+                        elif coordinator == 'claude':
                             dashboard.start_run(data['task'],coordinator)
                         else:
                             dashboard.start_run(data['task'])
