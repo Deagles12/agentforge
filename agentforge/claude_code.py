@@ -23,7 +23,7 @@ def auth_status(executable, *, cwd=None, env=None, timeout=12):
 
 
 def command(executable, config_path, env):
-    keys = ('PYTHONPATH','AGENTFORGE_PROJECT','AGENTFORGE_OPENROUTER_ONLY','AGENTFORGE_RUN_ID')
+    keys = ('PYTHONPATH','AGENTFORGE_PROJECT','AGENTFORGE_OPENROUTER_ONLY','AGENTFORGE_RUN_ID','AGENTFORGE_DEBUG_DIR')
     child_env = {key:env[key] for key in keys if key in env}
     child_env.update(ANTHROPIC_API_KEY='',ANTHROPIC_AUTH_TOKEN='')
     server = {'command':sys.executable,'args':['-X','utf8','-m','agentforge.cli','mcp'],'env':child_env}
@@ -92,7 +92,12 @@ def consume(run, event, tool_calls):
                 if tool:
                     error = block.get('is_error',False)
                     run.mcp_state = 'error' if error else 'connected'
-                    run.note(f"MCP: {tool} {'failed' if error else 'completed'}",'mcp',
+                    content = block.get('content')
+                    if isinstance(content,list):
+                        content = '\n'.join(part['text'] for part in content
+                                            if isinstance(part,dict) and isinstance(part.get('text'),str))
+                    detail = f' · {content.strip()}' if error and isinstance(content,str) and content.strip() else ''
+                    run.note(f"MCP: {tool} {'failed' if error else 'completed'}{detail}",'mcp',
                              'error' if error else 'info','mcp.tool')
     if kind != 'result':
         return None

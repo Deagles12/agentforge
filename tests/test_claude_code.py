@@ -13,6 +13,14 @@ from agentforge.coordinators import ClaudeAdapter, CoordinatorOptions
 
 
 class ClaudeCodeTests(unittest.TestCase):
+    def test_mcp_failure_includes_provider_detail_in_run_feedback(self):
+        run = Run()
+        run.coordinator = 'claude'
+        calls = {'tool1':'mcp__agentforge__agentforge_models'}
+        consume(run,{'type':'user','message':{'content':[{'type':'tool_result','tool_use_id':'tool1',
+            'is_error':True,'content':[{'type':'text','text':'OpenCode catalog timed out'}]}]}},calls)
+        self.assertIn('OpenCode catalog timed out',run.snapshot()['error'])
+
     def test_claude_session_records_mcp_result_usage_and_identity(self):
         events = [
             {'type':'system','subtype':'init','model':'claude-fixture',

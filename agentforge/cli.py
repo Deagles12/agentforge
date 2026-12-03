@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 
 from .providers import discover_models
@@ -16,6 +17,7 @@ def main():
     web=sub.add_parser("web",help="Open the local browser dashboard")
     web.add_argument("--project",type=Path); web.add_argument("--port",type=int,default=8765)
     web.add_argument("--no-open",action="store_true")
+    web.add_argument('--debug',action='store_true',help='Write local diagnostic logs')
     models=sub.add_parser("models",help="Discover OpenCode models");models.add_argument("--json",action="store_true")
     status=sub.add_parser("status",help="Show the selected project queue and usage state");status.add_argument("--project",type=Path)
     project=sub.add_parser("project",help="Select a local Git project");project.add_argument("path",type=Path)
@@ -26,6 +28,13 @@ def main():
         gui_main();return
     if args.command=="web":
         from .web import serve
+        if args.debug:
+            from .diagnostics import DEBUG_DIR, trace
+            from .workspace import default_path
+            folder = default_path()/'.agentforge'/'debug'
+            os.environ[DEBUG_DIR] = str(folder)
+            trace('dashboard.start',port=args.port)
+            print(f'AgentForge debug logs: {folder}',flush=True)
         serve(args.project,port=args.port,open_browser=not args.no_open)
         return
     if args.command=="mcp":

@@ -26,6 +26,7 @@ from .config import is_within
 from .providers import discover_models
 from .process_tree import WorkspaceLock
 from .coordinators import COORDINATORS, CoordinatorOptions
+from .diagnostics import trace
 
 ASSETS = Path(__file__).with_name("web_assets")
 STATIC = {'/': ('index.html','text/html'), '/app.css': ('app.css','text/css'),
@@ -288,14 +289,22 @@ def handler(dashboard: Dashboard):
         timeout = 8  # Idle browser preconnections must not hold a handler forever.
 
         def handle(self):
+            self.request_started = time.monotonic()
             try:
                 super().handle()
             except ConnectionError:
+                trace('http.disconnect',phase='read')
                 # A peer can disconnect before any request headers are read.
                 self.close_connection = True
 
-        def log_message(self, *_args):
-            pass
+        def log_request(self, code='-', size='-'):
+            path = self.path.partition('?')[0]
+            routes = {'status','setup','diagnostics','stream','events','tasks','task','overview','usage',
+                      'coordinator-usage','runs','logs','run','run/stop','run/queue','key','settings',
+                      'claude/account','claude/models','task/action','task/open','workspace/open','start','pause','stop'}
+            trace('http.response',method=self.command if self.command in ('GET','POST') else 'other',
+                  path=path if path in STATIC or path.removeprefix('/api/') in routes else '(other)',
+                  status=code,ms=round((time.monotonic()-getattr(self,'request_started',time.monotonic()))*1000))
 
         def origin_allowed(self) -> bool:
             port = self.server.server_port
@@ -318,6 +327,7 @@ def handler(dashboard: Dashboard):
                 self.wfile.write(body)
             except (ConnectionError, TimeoutError):
                 self.close_connection = True
+                trace('http.disconnect',phase='write')
 
         def json(self, status, data):
             self.respond(status, redact(json.dumps(data, ensure_ascii=False)).encode("utf-8"),

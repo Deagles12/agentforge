@@ -3,11 +3,13 @@ from __future__ import annotations
 import shutil
 import subprocess
 import os
+import time
 from pathlib import Path
 from dataclasses import dataclass
 
 from .config import Settings, worker_environment
 from .credentials import read_key, redact, CredentialError
+from .diagnostics import trace
 
 
 @dataclass(frozen=True)
@@ -46,6 +48,8 @@ def resolve_opencode(command: str, path: str | None = None) -> str:
 
 
 def discover_models(command: str = "opencode", timeout: int = 20) -> tuple[list[Model], str | None]:
+    started = time.monotonic()
+    trace('opencode.catalog.start',timeout=timeout)
     try:
         env = worker_environment()
         key = read_key()
@@ -55,11 +59,13 @@ def discover_models(command: str = "opencode", timeout: int = 20) -> tuple[list[
         result = subprocess.run([executable, "models"], capture_output=True, encoding="utf-8",
                                 errors="replace", timeout=timeout, env=env)
     except (OSError, subprocess.TimeoutExpired, CredentialError) as exc:
+        trace('opencode.catalog.failed',error=type(exc).__name__,ms=round((time.monotonic()-started)*1000))
         return [], redact(exc)
     models = parse_opencode_models(result.stdout)
     if os.environ.get("AGENTFORGE_OPENROUTER_ONLY") == "1":
         models = [m for m in models if m.provider == "openrouter" and m.free]
     error = redact(result.stderr.strip() or f"OpenCode exited with status {result.returncode}") if result.returncode else None
+    trace('opencode.catalog.result',exit_code=result.returncode,models=len(models),ms=round((time.monotonic()-started)*1000))
     return models, error
 
 

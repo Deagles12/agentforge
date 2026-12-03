@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import sys
+import time
+from .diagnostics import trace
 import threading
 from pathlib import Path
 
@@ -81,11 +83,16 @@ def main():
         sys.stderr.write("AgentForge MCP is disabled inside OpenCode worker processes.\n")
         raise SystemExit(78)
     server = Server()
+    known_tools = {tool['name'] for tool in TOOLS}
     for raw in sys.stdin:
         request=None
+        started = time.monotonic()
+        operation = 'unknown'
         try:
             request = json.loads(raw)
             method = request.get("method")
+            if method in ('initialize','ping','tools/list','tools/call'):
+                operation = method
             ident = request.get("id")
             if method == "notifications/initialized" or ident is None:
                 continue
@@ -98,6 +105,8 @@ def main():
             elif method == "tools/call":
                 params = request.get("params",{})
                 name = params["name"]
+                if isinstance(name,str) and name in known_tools:
+                    operation = name
                 value = server.call(name,params.get("arguments",{}))
                 result = {"content":[{"type":"text","text":json.dumps(value,ensure_ascii=False)}],"isError":bool(name == "agentforge_models" and value.get("error"))}
             else:
@@ -105,6 +114,8 @@ def main():
             response = {"jsonrpc":"2.0","id":ident,"result":result}
         except Exception as exc:
             response = {"jsonrpc":"2.0","id":request.get("id") if request else None,"error":{"code":-32000,"message":str(exc)}}
+        trace('mcp.response',operation=operation,ok='error' not in response and not response.get('result',{}).get('isError'),
+              ms=round((time.monotonic()-started)*1000))
         sys.stdout.write(redact(json.dumps(response))+"\n")
         sys.stdout.flush()
     if server.agent:

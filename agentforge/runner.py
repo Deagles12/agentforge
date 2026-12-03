@@ -14,6 +14,7 @@ from collections import deque
 from .config import validate_workspace
 from .credentials import read_key, redact
 from .process_tree import ProcessTree
+from .diagnostics import trace
 from .coordinators import COORDINATORS, CoordinatorOptions
 
 GUIDE = """You are the lead developer controlling AgentForge. The user explicitly
@@ -146,6 +147,7 @@ class Run:
         adapter = COORDINATORS[self.coordinator]
         name = adapter.name
         try:
+            trace('coordinator.auth.start',run_id=self.id,coordinator=adapter.id)
             self.note(f'Перевірка авторизації {name}…','system',kind='run.authorization')
             env = adapter.environment(os.environ,self.options)
             env["AGENTFORGE_PROJECT"] = str(root)
@@ -154,6 +156,7 @@ class Run:
             if self.id:
                 env['AGENTFORGE_RUN_ID'] = self.id
             ok, auth = adapter.check_auth(executable,root,env,self.options)
+            trace('coordinator.auth.result',run_id=self.id,ok=ok)
             if not ok:
                 self.note(auth,level='error')
                 return
@@ -172,6 +175,7 @@ class Run:
                     cwd=root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
                 proc = self.process
+                trace('coordinator.started',run_id=self.id)
                 self.state = "running"
                 self.lines.append(f'{name} запущено. Очікування плану та воркерів…')
                 if self.store and self.id:
@@ -196,6 +200,7 @@ class Run:
             outcome = 'completed' if code == 0 and (adapter.id=='codex' or result_status is True) else 'failed'
             self.note(f'{name} exit: {code}',level='error' if outcome=='failed' and not self.cancel.is_set() and not self.error else 'info')
         except Exception as exc:
+            trace('coordinator.exception',run_id=self.id,error=type(exc).__name__)
             self.note(name + ': ' + redact(exc),level='error')
         finally:
             with self.lock:
@@ -208,6 +213,8 @@ class Run:
                 self.process = None
                 self.ended_at = time.time()
                 self.state = "cancelled" if self.cancel.is_set() else outcome
+                trace('coordinator.finished',run_id=self.id,state=self.state,
+                      ms=round((self.ended_at-self.started_at)*1000) if self.started_at else None)
                 if self.store and self.id:
                     self.store.update_run(self.id,self.state,ended_at=self.ended_at,usage=self.usage,result=self.result,model=self.model,auth_method=self.auth_method)
             if config_dir:

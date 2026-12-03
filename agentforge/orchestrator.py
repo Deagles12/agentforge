@@ -15,6 +15,7 @@ from .db import Store
 from .credentials import read_key, redact
 from .providers import choose_model, discover_models, resolve_opencode
 from .routing import rank_models
+from .diagnostics import trace
 from .process_tree import ProcessTree, WorkspaceLock
 
 SECRET_PATTERN=re.compile(r"(?is)(?:-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:api[_-]?key|access[_-]?token|client[_-]?secret|password)\s*[:=]\s*[^\s,;]{8,}|\bBearer\s+[A-Za-z0-9._~+/-]{16,}|\b(?:sk-[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,})\b)")
@@ -291,6 +292,12 @@ class AgentForge:
                     except ValueError:
                         event = None
                     category = event.get('type') if isinstance(event,dict) else None
+                    if category=='error':
+                        error = event.get('error') or {}
+                        data = error.get('data') if isinstance(error,dict) else None
+                        status = data.get('statusCode') if isinstance(data,dict) else None
+                        trace('worker.provider_error',task_id=task['id'],attempt=attempt+1,
+                              status=status if type(status) is int else None)
                     if category=='step_finish':
                         step = (event.get('part') or {}).get('id')
                         if not step or step not in seen_usage:
