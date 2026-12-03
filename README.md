@@ -1,76 +1,241 @@
 # AgentForge
 
-Локальна панель для запуску задач розробки на Windows. Ти описуєш завдання, Codex або Claude Code планує виконання й перевіряє зміни, а AgentForge запускає незалежні підзадачі в окремих Git worktree, коли історія рев’ю підтверджує якість безкоштовних воркерів.
+**A local AI agent orchestration and monitoring platform for coding workflows.**
 
-## Claude Code як координатор
+Use your usual Codex or Claude Code chat as the coordinator, delegate independent work to free OpenRouter models, and monitor the entire swarm from a local dashboard. AgentForge also supports an interactive OpenRouter coordinator powered by OpenCode.
 
-Встанови [Claude Code CLI](https://code.claude.com/docs/en/quickstart), виконай `claude auth login` і вибери **Claude Code** у верхній панелі **Конфігурація рою**. Потрібні OpenCode CLI, ключ OpenRouter і згода на використання воркерів, як і для сесії Codex. AgentForge підключає свій MCP до поточного запуску. У консолі видно події Claude Code, а в історії — його повідомлені токени та оцінку вартості. Безкоштовний режим стосується воркерів OpenRouter. Використання координатора залежить від твого акаунта Claude Code.
+AgentForge is designed to keep planning, review, and integration in the main coding session while distributing suitable implementation tasks to isolated workers. The browser dashboard is optional for everyday coding.
 
-У **Налаштуваннях** можна вибрати координатора за замовчуванням, модель і effort. Штатний вхід Claude використовує наявну авторизацію CLI. Щоб використовувати Anthropic API, встанови `ANTHROPIC_API_KEY` у середовищі процесу AgentForge, вибери **Anthropic API** і підтвердь платні запити в конкретній сесії. Кнопка завантаження моделей виконує окремий запит до офіційного Models API. У режимі штатного входу доступність вибраної моделі визначає Claude Code при запуску. Команди, які потребують додаткового дозволу CLI, діють за його правилами.
+## Features
 
-Селектор моделі доступний у формі завдання й налаштуваннях. Вибір зберігається окремо для штатного входу та Anthropic API. Claude Code перевіряє доступ до aliases акаунта під час запуску. Fable може використовувати платні кредити підписки, тому для нього є окреме підтвердження в сесії.
+- Native MCP integration with Codex and Claude Code.
+- Interactive OpenRouter coordinator through OpenCode, restricted to a selected free model with tool support.
+- Configurable swarm of up to five parallel workers, with automatic or manual model selection, roles, and fallback models.
+- Free OpenRouter worker catalog and saved swarm configurations.
+- Project-scoped task queues, dependencies, retries, and isolated Git worktrees.
+- Coordinator-controlled validation, review, and integration of worker changes.
+- Local dashboard with system health, active sessions, agent inspection, task history, logs, and usage charts.
+- Persistent SQLite state and live updates through Server-Sent Events (SSE).
+- Optional standalone prompt execution using Codex or Claude Code.
 
-Панель оновлює лічильники й графік після підтвердженого повідомлення CLI або провайдера. Claude Code передає доступні проміжні вимірювання, Codex — звіт завершеного туру, OpenCode — статистику завершених кроків. Кеш і оцінка вартості Claude показуються окремо. Ліміти підписки доступні лише за наявності структурованого звіту `/usage` від CLI.
+## How it works
 
-## Швидкий старт
-
-Для роботи у звичайному чаті запусти `Start-AgentForge.cmd --no-open` і підключи клієнта за [інструкцією нативної інтеграції](docs/native-integration.md). Вебпанель можна відкривати лише для моніторингу й налаштувань. Форма запуску доступна через **Окремий запуск**.
-
-У налаштуваннях один раз увімкни дозвіл на безкоштовних воркерів OpenRouter і збережи його. Для координатора вибери **Workspace Only**, **Custom Access** з абсолютними шляхами або **Full Access** для локальних дисків. AgentForge додає дозволені каталоги через параметри CLI. Доступ залежить від прав Windows і політики координатора. Зовнішні каталоги не додаються до робочих дерев OpenRouter-воркерів.
-
-Для діагностики запусти `Start-AgentForge.cmd --debug`. Файли `debug-*.log` з’являться в `workspace/.agentforge/debug`. Там є HTTP-статуси й час відповіді, етапи запуску координатора, результати викликів MCP, стан каталогу OpenCode і коди помилок воркерів. Для деталей конкретної сесії також перевір консоль AgentForge.
-
-1. Встанови Python 3.10+, Git, OpenCode CLI та CLI потрібного координатора. Команди мають бути доступні в `PATH`.
-2. Увійди в акаунт координатора через `codex login` або `claude auth login`.
-3. Запусти [Start-AgentForge.cmd](Start-AgentForge.cmd). Панель відкриється у браузері на [127.0.0.1:8765](http://127.0.0.1:8765/).
-4. У блоці **Підключення** збережи свій ключ OpenRouter. Панель перевіряє ключ і зберігає його у Windows Credential Manager.
-5. Натисни **Відкрити**, щоб перейти до папки `workspace` поруч із AgentForge. Вона створюється автоматично як окремий Git-репозиторій. Розмісти там потрібні файли.
-6. Вибери координатора, опиши задачу й натисни **Виконати**. Панель використовує збережений дозвіл OpenRouter. Координатор вирішує, чи потрібні воркери для конкретної задачі.
-
-Для першої перевірки введи «Створи `hello.txt` зі словом Привіт і перевір його вміст». Переглянь результат у `workspace`, а звіт — у **Консолі**.
-
-## Як стежити за виконанням
-
-- **Огляд** показує стан Codex, активних воркерів, перевірки, рев’ю та інтеграцію. Якщо Codex виконав усе сам, список воркерів може бути порожнім.
-- **Завдання** підтримують пошук, фільтри та сторінки. Натисни задачу, щоб побачити перевірку, рев’ю, локальні зміни, worktree та журнал. Повтор створює окрему спробу й зберігає попередню.
-- **Консоль** об’єднує події Codex, MCP, воркерів і перевірок. Записи можна фільтрувати, копіювати та експортувати. Після втрати SSE клієнт підтягує пропущені події за їхнім ID.
-- **Історія** зберігає запити, деталі та підсумки сесій у локальній SQLite. **Використання** показує повідомлені токени та витрати окремо для Codex і воркерів.
-- **Налаштування** містять ключ OpenRouter, діагностику, дозволені безкоштовні моделі, кількість воркерів і повторів. Ширина панелей і стан навігації зберігаються в браузері.
-- **Пауза черги** зупиняє видачу нових задач. Активні процеси продовжують роботу.
-- **Зупинити** завершує поточну сесію. Закриття вкладки залишає сервер запущеним. Щоб вимкнути сервер, натисни `Ctrl+C` у його терміналі.
-
-Якщо браузер не відкрився, скористайся адресою, яку надрукував сервер. Якщо порт зайнятий, запусти `.Start-AgentForge.cmd --port 8766`. Додай `--no-open`, щоб відкрити адресу вручну. Якщо запуск задачі заблоковано, перевір підказку під полем завдання. Про помилку входу в Codex повідомить його журнал, а статус входу можна перевірити командою `codex login status`.
-
-## Файли, моделі та перевірка
-
-- Панель доступна лише з цього комп’ютера. Для вебсесії використовуються лише моделі OpenRouter з позначкою `:free`. Дозволяй передачу файлів лише для проєктів, джерела яких можна обробляти через цього провайдера.
-- Стан задач зберігається в `workspace/.agentforge/state.sqlite3`, зміни воркерів — у локальних worktree під `workspace/.agentforge/worktrees`. Codex перевіряє й інтегрує прийняті зміни. AgentForge не виконує push.
-- Воркери отримують файли з поточного Git-коміту (`HEAD`). Якщо хочеш делегувати роботу над доданими файлами, спочатку збережи їх у локальному коміті.
-- Дані про точність маршрутизації та виміряне використання наведено у [звіті вимірювань](docs/benchmark-status.md).
-
-## Інтеграція з Codex і CLI
-
-Панель сама підключає MCP на час вебсесії. Для роботи з AgentForge зі звичайного чату Codex запусти з кореня репозиторію:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .scriptsinstall.ps1
-python -m agentforge.cli project D:path	ogit-project
+```mermaid
+flowchart TD
+    A[Native Codex / Claude Code / OpenCode chat] <-->|MCP| B[AgentForge local service]
+    B --> C[Task scheduler and model routing]
+    C --> W1[OpenRouter worker 1]
+    C --> W2[OpenRouter worker 2]
+    C --> W3[OpenRouter worker N]
+    W1 --> R[Worker results and validation]
+    W2 --> R
+    W3 --> R
+    R --> B
+    B --> D[Dashboard and SQLite history]
+    A --> E[Review and integrate accepted changes]
 ```
 
-Скрипт додає MCP та [скіл agent-swarm](skills/agent-swarm/SKILL.md), якщо їх ще немає. Вибір проєкту командою `project` стосується CLI, MCP і Tkinter. Браузерна панель працює зі своєю папкою `workspace`.
+The coordinator remains the model in your current chat. It decides which work is appropriate for delegation, inspects the worker results, integrates accepted changes, and replies in the original conversation. AgentForge does not launch another coordinator on top of an attached native session.
 
-Для перевірки репозиторію виконай `python -m unittest discover -v`. Додаткові пакети Python для запуску не потрібні.
+Routine commands can run locally, while tightly coupled or high-risk changes stay with the coordinator. Delegation is guided by task characteristics, model availability, and review history.
 
-### Конфігурація рою та чат OpenRouter
+## Requirements
 
-У верхній частині **Огляду** відкрий панель **Конфігурація рою**. Вибери провайдера й модель координатора, режим і від одного до п'яти слотів. У кожному слоті доступні автоматичний вибір, конкретна безкоштовна модель й окрема резервна модель. Натисни **Застосувати**, щоб використовувати конфігурацію в нових MCP-сесіях. Іменовані профілі зберігаються у браузері.
+- Windows and PowerShell (the primary supported setup).
+- Python 3.10 or newer.
+- Git.
+- [OpenCode CLI](https://opencode.ai/) for workers and the optional OpenRouter coordinator.
+- [Codex CLI](https://developers.openai.com/codex/) or [Claude Code CLI](https://code.claude.com/docs/en/quickstart) for the corresponding coordinator.
+- An [OpenRouter API key](https://openrouter.ai/keys) for OpenRouter inference.
 
-Для нових конфігурацій дозвіл на безкоштовних воркерів OpenRouter увімкнено за замовчуванням. Його можна вимкнути в налаштуваннях. Якщо дозвіл уже збережено як вимкнений, оновлення його не змінює.
+Ensure the required executables are available in `PATH`. The Python application does not require additional third-party Python packages.
 
-У звичайних Codex і Claude Code координатором залишається модель відкритого чату. Для OpenRouter вибери безкоштовну модель з підтримкою інструментів, збережи ключ у налаштуваннях і запусти AgentForge. У терміналі відкрий чат командою:
+## Quick start
+
+### 1. Download and launch
+
+```powershell
+git clone https://github.com/Deagles12/agentforge.git
+cd agentforge
+.\Start-AgentForge.cmd
+```
+
+Open the dashboard at **[http://127.0.0.1:8765](http://127.0.0.1:8765/)**.
+
+### 2. Configure your swarm
+
+1. Open **Settings** and save your OpenRouter API key. On Windows, the key is stored in Credential Manager.
+2. At the top of **Overview**, select a coordinator provider and model in **Swarm configuration**.
+3. Choose one to five worker slots, then select a free model for each slot or use automatic routing.
+4. Select the orchestration mode and apply your configuration.
+
+Use the saved worker consent setting only for source code you are authorized to share with OpenRouter. Native sessions also require project-specific consent.
+
+### 3. Choose your preferred coding client
+
+| Coordinator | How to use it | Authentication |
+| --- | --- | --- |
+| Codex | Native chat or standalone dashboard session | Existing Codex account |
+| Claude Code | Native chat or standalone dashboard session | Existing Claude account or explicitly approved Anthropic API |
+| OpenRouter | Interactive OpenCode session launched by AgentForge | OpenRouter API key |
+
+## Native chat integration (recommended)
+
+Keep using the coding client you already know. You do not need to copy prompts into the AgentForge dashboard.
+
+From the AgentForge repository, register the client integration:
+
+```powershell
+.\scripts\install-native.ps1 -Client codex
+.\scripts\install-native.ps1 -Client claude
+```
+
+Install only the clients you want to use. Sign in with `codex login` or `claude auth login` as appropriate.
+
+Allow delegation for a trusted Git project:
+
+```powershell
+python -m agentforge.cli project-consent D:\git\my-project allow
+```
+
+Start the local service if it is not running:
+
+```powershell
+.\Start-AgentForge.cmd --no-open
+```
+
+Open a new Codex or Claude Code session in your project and enter your normal coding request. The installed `agentforge-native` skill guides the client to bind the current Git project, request a routing recommendation, and delegate eligible tasks through MCP.
+
+Skill activation depends on the client. If it is not activated automatically, invoke the `agentforge-native` skill in the current client. The dashboard remains optional and can be opened while a session is running.
+
+### OpenRouter as the coordinator
+
+Select **OpenRouter** in the dashboard's swarm configuration, choose a free model with tool support, and apply the configuration. With the local service running, launch an interactive OpenCode chat:
 
 ```powershell
 python -m agentforge.cli openrouter-chat --project D:\git\my-project
 ```
 
-OpenCode запускається з агентом, локальними інструментами і AgentForge MCP. Дозвіл на делегування OpenRouter-воркерам керується окремо для сервісу й Git-проєкту. Перед запуском AgentForge звіряє модель із публічним каталогом і перевіряє, що OpenCode бачить тільки цю модель. Сумісний OpenCode має підтримувати обмеження каталогу через `provider.openrouter.whitelist` і параметр `--pure`.
+You can also supply an explicit model ID:
+
+```powershell
+python -m agentforge.cli openrouter-chat openrouter/<model-id>:free --project D:\git\my-project
+```
+
+Replace the placeholder with a currently available free model ID. AgentForge checks the catalog and requires OpenCode to expose only the selected model before launching. The installed OpenCode version must support the required model whitelist and `--pure` mode.
+
+OpenRouter can be used for both the coordinator and workers without a Codex or Claude subscription, subject to free model availability, quotas, tool support, and successful routing.
+
+### Integration management
+
+```powershell
+.\scripts\install-native.ps1 -Client codex -Action status
+.\scripts\install-native.ps1 -Client claude -Action status
+.\scripts\install-native.ps1 -Client claude -Action disconnect
+```
+
+To revoke project-specific delegation permission:
+
+```powershell
+python -m agentforge.cli project-consent D:\git\my-project revoke
+```
+
+See the [native integration guide](docs/native-integration.md) and [native orchestration skill](skills/agentforge-native/SKILL.md) for more details.
+
+## Orchestration modes
+
+| Mode | Behavior |
+| --- | --- |
+| **Auto** | Recommend delegation when independent tasks and worker quality justify it. |
+| **Swarm** | Prioritize suitable independent worker tasks while preserving review and routing safeguards. |
+| **Direct** | Keep the work in the coordinator without delegating to AgentForge workers. |
+
+Worker slots define the maximum configured capacity, not a guarantee that every request will use every worker. New configurations apply to new sessions; they do not replace the active model in an existing native chat.
+
+## Dashboard
+
+| Section | Purpose |
+| --- | --- |
+| **Overview** | Swarm configuration, health checks, active sessions, live metrics, and recent activity. |
+| **Agents** | Inspect worker models, worktrees, task results, validation, and logs. |
+| **Tasks** | Browse, filter, review, and retry delegated work. |
+| **Console** | Inspect live events from coordinators, MCP, workers, and validation. |
+| **Usage** | Review provider-reported tokens, costs, and model performance. |
+| **History** | Inspect previous runs, prompts, results, and session metadata. |
+| **Settings** | Manage credentials, permissions, routing, and diagnostics. |
+
+Closing the browser does not terminate the running local service. Pausing the queue prevents new work from being dispatched without immediately interrupting active workers.
+
+### Standalone mode
+
+Use the optional **New task** form for a dashboard-managed Codex or Claude Code session. The default standalone workspace is `workspace/` next to the application, initialized as a separate Git repository.
+
+For a simple smoke test, submit: `Create hello.txt containing AgentForge works and verify its contents.`
+
+For normal work on existing repositories, use native integration instead of copying your project into the standalone workspace.
+
+## Files, permissions, and privacy
+
+- Workers start from the selected Git project's committed `HEAD` in isolated worktrees. Commit the files they need before delegating.
+- The coordinator reviews and applies accepted changes. AgentForge does not automatically push your repository.
+- Coordinator access can be configured as Workspace Only, Custom Access, or Full Access for dashboard-managed sessions, subject to the CLI and operating system permissions.
+- Additional coordinator directories do not automatically become worker directories or authorize disclosure of their contents.
+- Only delegate necessary source files and task context. Do not share secrets, credentials, or complete private chat histories with external models.
+- The dashboard and gateway bind to loopback by default. The native gateway uses local authentication.
+- Free-model restrictions do not make Codex or Claude subscriptions free. Anthropic API usage requires explicit approval; provider-reported cost estimates may differ from actual subscription charges.
+
+## Monitoring and measurements
+
+AgentForge records available input, output, and cached token measurements and provider-reported costs. The dashboard refreshes as confirmed measurements arrive. Some clients expose usage only after a turn finishes; unavailable external coordinator statistics remain unknown rather than being estimated.
+
+Local project state and worker worktrees are stored under `.agentforge/`, including `state.sqlite3` and `worktrees/`. The standalone workspace uses its own state directory.
+
+AgentForge aims to reduce unnecessary coordinator workload, but no fixed token-saving or speedup percentage is guaranteed. See [benchmark status](docs/benchmark-status.md) for measured results and limitations.
+
+## Troubleshooting
+
+| Problem | What to check |
+| --- | --- |
+| Dashboard unavailable | Start the service and open the address printed in the terminal. |
+| Coordinator not authorized | Run `codex login status` or `claude auth status`; sign in if necessary. |
+| No workers running | Check the mode, project consent, model availability, routing recommendation, and task scope. |
+| Native MCP unavailable | Check the registration with `install-native.ps1 -Action status`, then open a new client session. |
+| OpenRouter coordinator does not launch | Verify the selected free tool-capable model, API key, and compatible OpenCode version. |
+| Worker cannot see files | Ensure the required files are committed to the selected project's `HEAD`. |
+| Rate limit or unavailable free route | Inspect the console and choose another eligible free model; do not assume a paid fallback. |
+
+To start without opening a browser or use a different port:
+
+```powershell
+.\Start-AgentForge.cmd --no-open
+.\Start-AgentForge.cmd --port 8766
+```
+
+Use the same port for native integrations and OpenRouter chat when changing the service port.
+
+Enable diagnostic logging with:
+
+```powershell
+.\Start-AgentForge.cmd --debug
+```
+
+Diagnostic files are written to `workspace/.agentforge/debug/`. Review logs for sensitive project information before sharing them.
+
+## Development and project status
+
+Run the test suite from the repository root:
+
+```powershell
+python -m unittest discover -v
+```
+
+- [Development progress and known limitations](PROGRESS.md)
+- [Changelog](CHANGELOG.md)
+- [Native integration guide](docs/native-integration.md)
+- [Benchmark status](docs/benchmark-status.md)
+
+AgentForge is under active development. Native integrations, model availability, and telemetry depend on the installed clients and providers. The documented QA still has pending authenticated Claude Code, interactive Codex Desktop, and full cross-project monitoring checks. Consult the progress report before relying on those scenarios.
+
+## Feedback
+
+Report bugs or suggest improvements through [GitHub Issues](https://github.com/Deagles12/agentforge/issues). Include the relevant client and AgentForge versions, reproduction steps, and redacted diagnostics.
