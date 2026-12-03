@@ -14,19 +14,23 @@ let runsOffset = 0;
 let splitConsole = false;
 const activeStates = ['starting','running','stopping'];
 const active = () => activeStates.includes(status?.run?.state);
+const coordinatorName = value => value === 'claude' ? 'Claude Code' : 'Codex';
 const storage = {
   get(key) { try { return localStorage.getItem(key); } catch { return null; } },
   set(key,value) { try { localStorage.setItem(key,value); } catch {} },
 };
 function controls() {
-  const ready = setup?.workspace_ready && setup.key_saved && setup.codex_installed && setup.opencode_installed;
+  const coordinator = $('coordinator').value;
+  const installed = setup?.[coordinator+'_installed'];
+  const ready = setup?.workspace_ready && setup.key_saved && installed && setup.opencode_installed;
   $('start').disabled = pending || active() || !connected || !ready || !$('prompt').value.trim() || !$('consent').checked;
   $('stop').disabled = pending || !connected || !(active() || status?.local_scheduler) || status.run.state === 'stopping';
   $('pause').disabled = pending || !connected || !(active() || status?.local_scheduler);
   $('pause').textContent = status?.queue === 'paused' ? 'Відновити чергу' : 'Пауза черги';
-  let hint = 'Codex може залучити безкоштовних воркерів.';
+  let hint = coordinatorName(coordinator)+' може залучити безкоштовних воркерів.';
   if (!connected) hint = 'Перевір підключення до AgentForge.';
   else if (active()) hint = 'Хід виконання видно в консолі.';
+  else if (setup && !installed) hint = 'Встанови '+coordinatorName(coordinator)+' CLI та перезапусти AgentForge.';
   else if (!ready) hint = 'Перевір робочу папку, CLI та ключ у налаштуваннях.';
   else if (!$('prompt').value.trim()) hint = 'Опиши завдання, щоб почати.';
   else if (!$('consent').checked) hint = 'Підтвердь дозвіл на використання OpenRouter.';
@@ -135,7 +139,7 @@ function components() {
   const observed = value => value == null ? '—' : value ? '✓' : '×';
   $('components').textContent = [
     'MCP '+observed(setup?.mcp_connected), 'OpenRouter '+observed(setup?.key_saved),
-    'Codex '+observed(setup?.codex_authenticated),'Git '+observed(setup?.git_verified),
+    coordinatorName($('coordinator').value)+' '+observed(setup?.[$('coordinator').value+'_authenticated']),'Git '+observed(setup?.git_verified),
   ].join(' · ');
 }
 async function loadSetup(withDiagnostics = false) {
@@ -151,6 +155,8 @@ async function loadSetup(withDiagnostics = false) {
     ['SQLite',setup.sqlite_ready,setup.workspace_error],
     ['Codex CLI',setup.codex_installed,'Встанови Codex CLI.'],
     ['Вхід у ChatGPT',setup.codex_authenticated,setup.codex_error || 'Виконай codex login.'],
+    ['Claude Code CLI',setup.claude_installed,'Встанови Claude Code CLI.'],
+    ['Вхід у Claude Code',setup.claude_authenticated,setup.claude_error || 'Виконай claude auth login.'],
     ['OpenCode CLI',setup.opencode_installed,'Встанови OpenCode CLI.'],
     ['Ключ OpenRouter',setup.key_saved,setup.key_error || 'Збережи ключ.'],
     ['OpenRouter API',setup.openrouter_reachable,setup.openrouter_error],
@@ -180,7 +186,17 @@ function sessionOperation(fn) {
     finally { pending = false; controls(); }
   });
 }
-$('start').onclick = sessionOperation(() => api('run',{task:$('prompt').value,approved:$('consent').checked}));
+$('coordinator').value = storage.get('agentforge.coordinator') === 'claude' ? 'claude' : 'codex';
+$('coordinator').onchange = () => {
+  storage.set('agentforge.coordinator',$('coordinator').value);
+  setOverviewHealth(setup);
+  if (status) renderOverviewStatus(status,overviewActions);
+  components();
+  controls();
+};
+$('start').onclick = sessionOperation(() => api('run',{
+  task:$('prompt').value,approved:$('consent').checked,coordinator:$('coordinator').value,
+}));
 $('stop').onclick = sessionOperation(() => api('run/stop',{}));
 $('pause').onclick = sessionOperation(() => api('run/queue',{action:status.queue==='paused'?'resume':'pause'}));
 $('open-workspace').onclick = action(() => api('workspace/open',{}));
@@ -226,7 +242,8 @@ async function loadHistory() {
       panel.hidden = false;
       panel.replaceChildren(element('h2',run.prompt),details([
         ['Стан',stateLabel(run.state)],['ID',run.id],['Початок',date(run.started_at)],['Завершення',date(run.ended_at)],
-        ['Токени Codex',num(run.usage?.input_tokens)+' / '+num(run.usage?.output_tokens)],['Результат',run.result],
+        ['Координатор',coordinatorName(run.coordinator)],['Вхід / вихід',num(run.usage?.input_tokens)+' / '+num(run.usage?.output_tokens)],
+        ['Оцінка вартості координатора',cost(run.usage?.cost_usd)],['Результат',run.result],
       ]));
       for (const task of tasks) panel.append(element('p',task.title+' · '+taskLabel(task)));
       const pre = element('pre',events.map(event=>date(event.at)+' ['+event.source+'] '+event.message).join('\n'));
@@ -247,8 +264,9 @@ async function loadUsage() {
   const body = $('usage-body');
   const run = runs.find(candidate => candidate.id === select.value) || runs[0];
   const usage = run?.usage;
-  body.replaceChildren(element('h2',select.value?'Codex · вибрана сесія':'Codex · остання сесія'),details([
+  body.replaceChildren(element('h2',coordinatorName(run?.coordinator)+(select.value?' · вибрана сесія':' · остання сесія')),details([
     ['Вхід',num(usage?.input_tokens)],['Кешований вхід',num(usage?.cached_input_tokens)],['Вихід',num(usage?.output_tokens)],
+    ['Запис у кеш',num(usage?.cache_creation_input_tokens)],['Оцінка вартості',cost(usage?.cost_usd)],
     ['Тривалість',run?.ended_at ? num(Math.round(run.ended_at-run.started_at))+' с' : '—'],
   ]),element('h2','Воркери · за моделлю'));
   if (!models.length) body.append(element('p','Даних про воркерів ще немає.'));

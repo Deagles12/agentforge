@@ -51,6 +51,8 @@ class Store:
             db.execute("""CREATE TABLE IF NOT EXISTS runs (
                 id TEXT PRIMARY KEY, prompt TEXT NOT NULL, state TEXT NOT NULL,
                 started_at REAL NOT NULL, ended_at REAL, usage TEXT, result TEXT)""")
+            if 'coordinator' not in {row[1] for row in db.execute('PRAGMA table_info(runs)')}:
+                db.execute("ALTER TABLE runs ADD COLUMN coordinator TEXT NOT NULL DEFAULT 'codex'")
             existing_events = db.execute("SELECT 1 FROM sqlite_master WHERE name='events'").fetchone()
             db.execute("""CREATE TABLE IF NOT EXISTS events (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, task_id TEXT,
@@ -103,12 +105,12 @@ class Store:
         with self.connect() as db:
             return db.execute('SELECT COALESCE(MAX(id),0) FROM events').fetchone()[0]
 
-    def begin_run(self, prompt):
+    def begin_run(self, prompt, coordinator='codex'):
         run_id = uuid.uuid4().hex
         with self.connect() as db:
             now = time.time()
-            db.execute("INSERT INTO runs(id,prompt,state,started_at) VALUES(?,?,'starting',?)",
-                       (run_id,prompt,now))
+            db.execute("INSERT INTO runs(id,prompt,state,started_at,coordinator) VALUES(?,?,'starting',?,?)",
+                       (run_id,prompt,now,coordinator))
             db.execute("""INSERT INTO events(run_id,at,source,level,type,message)
                          VALUES(?,?,'system','info','run.starting','Сесія створена')""",(run_id,now))
         return run_id
@@ -218,7 +220,7 @@ class Store:
                 SUM(input_tokens) input_tokens,SUM(output_tokens) output_tokens,
                 SUM(cost_usd) cost_usd,AVG(ended_at-started_at) duration
                 FROM tasks WHERE {task_filter} AND model IS NOT NULL GROUP BY model ORDER BY tasks DESC,model''',args)]
-            runs = [dict(row) for row in db.execute(f'''SELECT id,started_at,ended_at,usage FROM runs
+            runs = [dict(row) for row in db.execute(f'''SELECT id,started_at,ended_at,usage,coordinator FROM runs
                 WHERE {run_filter} ORDER BY started_at''',args)]
             workers = [dict(row) for row in db.execute(f'''SELECT
                 CAST(COALESCE(ended_at,updated)/3600 AS INTEGER)*3600 at,
@@ -239,7 +241,8 @@ class Store:
             distinct.setdefault(key,event)
             if len(distinct) == 8:
                 break
-        coordinator = [dict(json.loads(row['usage']),at=row['ended_at'] or row['started_at']) for row in runs if row['usage']]
+        coordinator = [dict(json.loads(row['usage']),at=row['ended_at'] or row['started_at'],coordinator=row['coordinator'])
+                       for row in runs if row['usage']]
         codex_totals = {}
         for metric in ('input_tokens','output_tokens','cached_input_tokens'):
             known = [row[metric] for row in coordinator if row.get(metric) is not None]

@@ -89,6 +89,17 @@ class WebTests(unittest.TestCase):
             self.assertEqual(self.request("POST", "/api/run", payload, Origin=origin, **headers)[0], 200)
             start.assert_called_once_with("Example")
 
+    def test_run_accepts_claude_and_rejects_unknown_coordinators(self):
+        headers = {'X-AgentForge':'dashboard','Content-Type':'application/json',
+                   'Origin':f'http://127.0.0.1:{self.server.server_port}'}
+        with patch.object(self.dashboard,'start_run') as start:
+            data = {'task':'Example','approved':True,'coordinator':'unknown'}
+            self.assertEqual(self.request('POST','/api/run',json.dumps(data),**headers)[0],400)
+            start.assert_not_called()
+            data['coordinator'] = 'claude'
+            self.assertEqual(self.request('POST','/api/run',json.dumps(data),**headers)[0],200)
+            start.assert_called_once_with('Example','claude')
+
     def test_sse_replays_only_events_after_last_id(self):
         with tempfile.TemporaryDirectory() as folder:
             store = Store(Path(folder)/'state.sqlite3')

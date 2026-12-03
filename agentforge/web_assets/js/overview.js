@@ -21,6 +21,7 @@ const display = (id,value) => { if ($(id).textContent !== value) $(id).textConte
 const active = state => ['starting','running','testing'].includes(state);
 const fallback = (id,text) => $(id).replaceChildren(element('small',text));
 const modelName = value => value?.split('/').at(-1)?.replace(/:free$/,'');
+const coordinatorName = value => value === 'claude' ? 'Claude Code' : 'Codex';
 const sum = values => {
   const known = values.filter(value => typeof value === 'number' && Number.isFinite(value));
   return known.length ? known.reduce((a,b) => a+b,0) : null;
@@ -58,7 +59,11 @@ function components() {
     : h.openrouter_key_valid && eligible?.length ? 'good' : 'unknown';
   const checked = h.checked_at;
   const current = observedAt;
+  const selected = snapshot?.run?.id && active(snapshot.run.state) ? snapshot.run.coordinator : $('coordinator').value;
   return [
+    selected === 'claude' ? ['claude','◈','Claude Code',condition(h.claude_authenticated,h.claude_installed===false),
+      h.claude_authenticated?'Авторизовано':h.claude_error || (h.claude_installed===false?'CLI відсутній':'Авторизацію не перевірено'),
+      'Виконай claude auth login і повтори перевірку.',checked] :
     ['codex','◈','Codex',condition(h.codex_authenticated,h.codex_installed===false),
       h.codex_authenticated?'Авторизовано в ChatGPT':h.codex_error || (h.codex_installed===false?'CLI відсутній':h.codex_authenticated===false?'Потрібен вхід у ChatGPT':'Авторизацію не перевірено'),'Виконай codex login і повтори перевірку.',checked],
     ['openrouter','◇','OpenRouter',openrouter,
@@ -143,7 +148,8 @@ function metricValues() {
 function diagram(workers,run,openAgent,openSession) {
   const maximum = Math.max(workers.length,snapshot?.max_workers || health?.max_workers || 0);
   const stages = snapshot?.stages;
-  const signature = JSON.stringify([run.state,run.id,workers,stages,maximum]);
+  const coordinator = run.id ? run.coordinator : $('coordinator').value;
+  const signature = JSON.stringify([run.state,run.id,coordinator,workers,stages,maximum]);
   if (signature === graphSignature) return;
   graphSignature = signature;
   const focused = $('swarm').contains(document.activeElement) ? document.activeElement.dataset.nodeKey : null;
@@ -151,7 +157,7 @@ function diagram(workers,run,openAgent,openSession) {
   const lead = element('button',null,'topology-node coordinator');
   lead.dataset.nodeKey = 'codex';
   lead.dataset.tone = active(run.state) ? 'good' : 'unknown';
-  lead.append(element('strong','Codex'),element('span',stateLabel(run.state)),element('small',run.prompt));
+  lead.append(element('strong',coordinatorName(coordinator)),element('span',stateLabel(run.state)),element('small',run.prompt));
   lead.onclick = openSession;
   graph.append(lead);
   if (maximum) {
@@ -270,7 +276,8 @@ function tokenChart() {
   if (!overview) return;
   const metric = $('token-kind').value;
   const source = $('token-provider').value;
-  const points = overview[source].filter(row=>row[metric]!=null).sort((a,b)=>a.at-b.at);
+  const measurements = source==='workers' ? overview.workers : overview.coordinator.filter(row=>(row.coordinator || 'codex')===source);
+  const points = measurements.filter(row=>row[metric]!=null).sort((a,b)=>a.at-b.at);
   if (!points.length) return fallback('token-chart','Провайдер не повідомив токени за цей період.');
   const max = Math.max(1,...points.map(point=>point[metric]));
   const start = points.at(0).at;
@@ -363,7 +370,7 @@ export async function loadOverview() {
     const clock = element('time',new Date(event.at*1000).toLocaleTimeString('uk-UA'));
     clock.dateTime = new Date(event.at*1000).toISOString();
     const label = {
-      'run.starting':'Сесію створено','run.running':'Codex запущено',
+      'run.starting':'Сесію створено','run.running':'Координатора запущено',
       'run.completed':'Сесію завершено','run.cancelled':'Сесію зупинено',
       'run.failed':'Помилка сесії','run.interrupted':'Сесію перервано',
     }[event.type] || event.message;
