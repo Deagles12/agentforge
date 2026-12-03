@@ -165,13 +165,6 @@ function setConnection(text, tone) {
   $('connection').textContent = text;
   $('connection').dataset.tone = tone;
 }
-let standalone = false;
-$('native-standalone').onclick = () => {
-  standalone = !standalone;
-  $('native-standalone').setAttribute('aria-expanded',String(standalone));
-  $('compose').hidden = !standalone;
-  if (standalone) $('prompt').focus();
-};
 let nativeLoading = false;
 async function loadNativeSessions() {
   if (page!=='overview' || nativeLoading) return;
@@ -191,14 +184,13 @@ function route(next, load = true) {
     else button.removeAttribute('aria-current');
   }
   const shown = {
-    overview:['swarm-config','native-sessions','system','overview-metrics','agents','session','overview-charts','secondary-charts','recent'],
+    overview:['swarm-config','compose','native-sessions','system','overview-metrics','agents','session','overview-charts','secondary-charts','recent'],
     agents:['agents','agent-inspector'],tasks:['desk','tasks'],console:splitConsole?['desk','console','tasks','split']:['desk','console'],
     usage:['usage'],history:['history'],settings:['settings'],
   };
   for (const id of ['swarm-config','native-sessions','compose','system','overview-metrics','agents','session','overview-charts','secondary-charts','recent','agent-inspector','desk','console','tasks','split','usage','history','settings']) {
     $(id).hidden = !shown[next].includes(id);
   }
-  $('compose').hidden = next!=='overview' || !standalone;
   $('desk').classList.toggle('single',next!=='console' || !splitConsole);
   $('console-tasks').setAttribute('aria-pressed',String(splitConsole));
   if (next==='history') action(()=>loadHistory())();
@@ -723,8 +715,6 @@ setInterval(() => {
 },1000);
 
 historyRepeat(run=>{
-  standalone=true;
-  $('native-standalone').setAttribute('aria-expanded','true');
   route('overview');
   $('prompt').value=run.prompt;
   $('prompt').dispatchEvent(new Event('input'));
