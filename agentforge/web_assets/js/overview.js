@@ -1,5 +1,6 @@
 import {$, api, cost, date, details, element, num} from './api.js';
 import {stateLabel, taskLabel} from './tasks.js';
+import {icon} from './icons.js';
 
 const svgNS = 'http://www.w3.org/2000/svg';
 const colors = ['#758198','#85a9d8','#e8c17b','#bca5dc','#83cba4','#f29a9e','#cf9d92','#48525e'];
@@ -22,6 +23,7 @@ const active = state => ['starting','running','testing'].includes(state);
 const fallback = (id,text) => $(id).replaceChildren(element('small',text));
 const modelName = value => value?.split('/').at(-1)?.replace(/:free$/,'');
 const coordinatorName = value => value === 'claude' ? 'Claude Code' : 'Codex';
+const selectedCoordinator = () => snapshot?.run?.id && active(snapshot.run.state) ? snapshot.run.coordinator : $('coordinator').value;
 const sum = values => {
   const known = values.filter(value => typeof value === 'number' && Number.isFinite(value));
   return known.length ? known.reduce((a,b) => a+b,0) : null;
@@ -59,11 +61,12 @@ function components() {
     : h.openrouter_key_valid && eligible?.length ? 'good' : 'unknown';
   const checked = h.checked_at;
   const current = observedAt;
-  const selected = snapshot?.run?.id && active(snapshot.run.state) ? snapshot.run.coordinator : $('coordinator').value;
+  const paid = $('claude-auth').value==='api';
   return [
-    selected === 'claude' ? ['claude','◈','Claude Code',condition(h.claude_authenticated,h.claude_installed===false),
-      h.claude_authenticated?'Авторизовано':h.claude_error || (h.claude_installed===false?'CLI відсутній':'Авторизацію не перевірено'),
-      'Виконай claude auth login і повтори перевірку.',checked] :
+    ['claude','◈','Claude Code',h.claude_installed===false?'unknown':paid?(h.anthropic_api_configured?'warn':'bad'):condition(h.claude_authenticated),
+      h.claude_installed===false?'CLI відсутній':paid?(h.anthropic_api_configured?'Потрібна згода на API':'ANTHROPIC_API_KEY відсутній'):
+      h.claude_authenticated?'Авторизовано':h.claude_error || 'Авторизацію не перевірено',
+      paid?'Перевір Anthropic API в налаштуваннях.':'Виконай claude auth login і повтори перевірку.',checked],
     ['codex','◈','Codex',condition(h.codex_authenticated,h.codex_installed===false),
       h.codex_authenticated?'Авторизовано в ChatGPT':h.codex_error || (h.codex_installed===false?'CLI відсутній':h.codex_authenticated===false?'Потрібен вхід у ChatGPT':'Авторизацію не перевірено'),'Виконай codex login і повтори перевірку.',checked],
     ['openrouter','◇','OpenRouter',openrouter,
@@ -95,14 +98,22 @@ function showComponent() {
   if (!row) return;
   const [,,name,,description,help,at] = row;
   display('component-name',name);
-  $('component-detail').replaceChildren(details([['Стан',description],['Перевірено',date(at)],['Дія',help]]));
+  const info = [['Стан',description],['Перевірено',date(at)],['Дія',help]];
+  if (activeComponent==='claude') {
+    const run = snapshot?.run?.coordinator==='claude'?snapshot.run:null;
+    info.push(['Версія',health?.claude_version],['Сесія',run?stateLabel(run.state):null],
+      ['Активна модель',run?.model],['Спосіб входу',run?.auth_method || health?.claude_auth_method],
+      ['MCP сесії',run?.mcp_state]);
+  }
+  $('component-detail').replaceChildren(details(info));
 }
 function renderHealth() {
   const rows = components();
   const signature = JSON.stringify(rows.map(row=>row.slice(0,6)));
   if (signature !== healthSignature) {
     healthSignature = signature;
-    const buttons = rows.map(([key,icon,name,tone,description,,at]) => {
+    const glyphs = {codex:'terminal',claude:'terminal',openrouter:'cloud',mcp:'agents',opencode:'terminal',git:'branch',sqlite:'database',workspace:'folder',scheduler:'clock',sse:'stream'};
+    const buttons = rows.map(([key,,name,tone,description]) => {
       const button = element('button',null,'system-component');
       button.type = 'button';
       button.dataset.tone = tone;
@@ -111,16 +122,22 @@ function renderHealth() {
         showComponent();
         $('component-dialog').showModal();
       };
-      button.append(element('strong',icon+'  '+name),element('span',description),element('small',at?date(at):'Ще не перевірено'));
+      const short = key==='scheduler' ? description : {good:'Справний',bad:'Помилка',warn:'Обмежено',unknown:'Не перевірено'}[tone];
+      button.append(icon(glyphs[key]),element('strong',name),element('span',short));
+      button.title = description;
       return button;
     });
+    const queueIndex = rows.findIndex(row=>row[0]==='scheduler');
+    $('queue-component').replaceChildren(...buttons.splice(queueIndex,1));
     $('system-components').replaceChildren(...buttons);
   }
-  const overall = rows.some(row=>row[3]==='bad') ? ['Потрібна увага','bad']
-    : rows.every(row=>row[3]==='good' || row[0]==='scheduler' && row[3]==='unknown')
-      ? ['Усі системи працюють','good'] : ['Обмежена працездатність','warn'];
+  const services = rows.filter(row=>row[0]!=='scheduler' &&
+    (!['codex','claude'].includes(row[0]) || row[0]===selectedCoordinator()));
+  const overall = services.some(row=>row[3]==='bad') ? ['Потрібна увага','bad']
+    : services.every(row=>row[3]==='good') ? ['Система справна','good'] : ['Обмежена працездатність','warn'];
   display('system-state',overall[0]);
   $('system-state').dataset.tone = overall[1];
+  display('system-readiness',snapshot?.queue==='paused' ? 'Черга на паузі' : overall[1]==='good' ? 'Готова до запуску' : 'Готовність не підтверджено');
   if ($('component-dialog').open) showComponent();
 }
 export function setOverviewHealth(value) {
@@ -149,7 +166,7 @@ function diagram(workers,run,openAgent,openSession) {
   const maximum = Math.max(workers.length,snapshot?.max_workers || health?.max_workers || 0);
   const stages = snapshot?.stages;
   const coordinator = run.id ? run.coordinator : $('coordinator').value;
-  const signature = JSON.stringify([run.state,run.id,coordinator,workers,stages,maximum]);
+  const signature = JSON.stringify([run.state,run.id,coordinator,run.model,run.mcp_state,workers,stages,maximum]);
   if (signature === graphSignature) return;
   graphSignature = signature;
   const focused = $('swarm').contains(document.activeElement) ? document.activeElement.dataset.nodeKey : null;
@@ -157,9 +174,16 @@ function diagram(workers,run,openAgent,openSession) {
   const lead = element('button',null,'topology-node coordinator');
   lead.dataset.nodeKey = 'codex';
   lead.dataset.tone = active(run.state) ? 'good' : 'unknown';
-  lead.append(element('strong',coordinatorName(coordinator)),element('span',stateLabel(run.state)),element('small',run.prompt));
+  lead.append(element('strong',coordinatorName(coordinator)),element('span',stateLabel(run.state)));
+  if (run.model) lead.append(element('small',run.model));
   lead.onclick = openSession;
   graph.append(lead);
+  const mcp = element('div',null,'topology-node mcp-node');
+  mcp.dataset.tone = run.mcp_state==='connected'?'good':run.mcp_state==='error'?'bad':'unknown';
+  mcp.append(element('strong','AgentForge MCP'),element('small',{
+    connected:'Підключено',error:'Помилка підключення',pending:'Підключення',
+  }[run.mcp_state] || 'Очікує виклику'));
+  graph.append(mcp);
   if (maximum) {
     const trunk = element('div',null,'topology-trunk');
     trunk.dataset.flow = workers.some(worker=>active(worker.status)) ? 'active' : 'idle';
@@ -171,10 +195,10 @@ function diagram(workers,run,openAgent,openSession) {
       const node = element(worker?'button':'div',null,'topology-node');
       if (worker) {
         node.dataset.nodeKey = worker.id;
-        node.dataset.tone = worker.reviewed && !worker.accepted ? 'bad'
+        node.dataset.tone = ['failed','validation_failed'].includes(worker.status) || worker.reviewed && !worker.accepted ? 'bad'
           : worker.status==='testing' || worker.status==='starting'?'warn'
           : worker.status==='completed' && !worker.reviewed?'unknown':'good';
-        branch.dataset.flow = worker.status==='testing' || worker.status==='completed'?'returning':'active';
+        branch.dataset.flow = worker.status==='testing' || worker.status==='completed'?'returning':active(worker.status)?'active':'idle';
         node.onclick = () => openAgent(worker.id);
       }
       node.append(element('strong',modelName(worker?.model) || (worker ? 'Воркер '+worker.id : 'Слот '+(index+1))),
@@ -182,7 +206,9 @@ function diagram(workers,run,openAgent,openSession) {
       if (worker) {
         const clock = element('small',duration(worker.started_at,worker.ended_at));
         if (worker.started_at && worker.ended_at==null) clock.dataset.since = worker.started_at;
-        node.append(element('small',worker.title),clock,element('small',tokenText(worker)+' токенів'),element('small',worker.last_action || 'Останню дію не записано'));
+        const metrics = element('span',null,'node-metrics');
+        metrics.append(clock,element('small',tokenText(worker)+' токенів'));
+        node.append(element('small',worker.title),metrics);
       }
       branch.append(node);
       row.append(branch);
@@ -278,6 +304,7 @@ function tokenChart() {
   const source = $('token-provider').value;
   const measurements = source==='workers' ? overview.workers : overview.coordinator.filter(row=>(row.coordinator || 'codex')===source);
   const points = measurements.filter(row=>row[metric]!=null).sort((a,b)=>a.at-b.at);
+  $('token-sparkline').replaceChildren();
   if (!points.length) return fallback('token-chart','Провайдер не повідомив токени за цей період.');
   const max = Math.max(1,...points.map(point=>point[metric]));
   const start = points.at(0).at;
@@ -288,6 +315,11 @@ function tokenChart() {
     const x = start===end ? (points.length===1?159:8+302*index/(points.length-1)) : 8+302*(point.at-start)/(end-start);
     return [x,100-90*point[metric]/max];
   });
+  if (coords.length > 1) {
+    const mini = chart('0 0 320 115','Тренд токенів');
+    mini.append(svg('polyline',{points:coords.map(pair=>pair.join(',')).join(' '),fill:'none',class:'chart-line'}));
+    $('token-sparkline').append(mini);
+  }
   drawing.append(svg('polyline',{points:coords.map(pair=>pair.join(',')).join(' '),fill:'none',class:'chart-line'}));
   coords.forEach(([x,y],index)=>{
     const dot = svg('circle',{cx:x,cy:y,r:points.length>25?1.8:3,class:'chart-dot'});

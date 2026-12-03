@@ -57,6 +57,45 @@ class WebTests(unittest.TestCase):
             self.assertTrue(self.server.accepted.wait(2))
             self.assertEqual(self.request("GET", "/api/status")[0], 200)
 
+    def test_http_disconnect_does_not_send_second_response(self):
+        for write in ('headers','body'):
+            with self.subTest(write=write):
+                request = object.__new__(handler(self.dashboard))
+                request.path = '/api/status'
+                request.origin_allowed = Mock(return_value=True)
+                request.send_response = Mock()
+                request.send_header = Mock()
+                request.end_headers = Mock()
+                request.wfile = Mock()
+                failed_write = request.end_headers if write=='headers' else request.wfile.write
+                failed_write.side_effect = ConnectionAbortedError(10053,'Client disconnected')
+                request.do_GET()
+                request.send_response.assert_called_once_with(200)
+                self.assertTrue(request.close_connection)
+
+    def test_http_reset_while_reading_request_ends_handler(self):
+        request = object.__new__(handler(self.dashboard))
+        request.rfile = Mock()
+        request.rfile.readline.side_effect = ConnectionResetError(10054,'Client reset')
+        request.handle()
+        self.assertTrue(request.close_connection)
+
+    def test_agent_inspector_reads_only_the_selected_execution_and_model(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store(Path(folder)/'state.sqlite3')
+            self.dashboard.agent = Mock(store=store)
+            queued = store.add_task('Unassigned','Task')
+            selected = store.add_task('Selected','Task')
+            other = store.add_task('Other','Task')
+            store.update_task(selected,status='failed',model='openrouter/one:free')
+            store.update_task(other,status='completed',model='openrouter/two:free')
+            read = lambda path: json.loads(self.request('GET',path)[1])
+            self.assertEqual({item['id'] for item in read('/api/tasks?executions=1')},{selected,other})
+            self.assertEqual([item['id'] for item in read('/api/tasks?model=openrouter%2Fone%3Afree')],[selected])
+            events = read('/api/events?task='+selected)
+            self.assertTrue(events and all(event['task_id']==selected for event in events))
+            self.assertNotIn(queued,{item['id'] for item in read('/api/tasks?executions=1')})
+
     def test_foreign_host_origin_and_missing_header_are_rejected(self):
         self.dashboard.control = Mock()
         self.assertEqual(self.request("GET", "/api/status", Host="other.example")[0], 403)
@@ -99,6 +138,17 @@ class WebTests(unittest.TestCase):
             data['coordinator'] = 'claude'
             self.assertEqual(self.request('POST','/api/run',json.dumps(data),**headers)[0],200)
             start.assert_called_once_with('Example','claude')
+
+    def test_anthropic_api_run_requires_separate_consent(self):
+        headers = {'X-AgentForge':'dashboard','Content-Type':'application/json',
+                   'Origin':f'http://127.0.0.1:{self.server.server_port}'}
+        data = {'task':'Example','approved':True,'coordinator':'claude','options':{'auth':'api'}}
+        with patch.object(self.dashboard,'start_run') as start:
+            self.assertEqual(self.request('POST','/api/run',json.dumps(data),**headers)[0],400)
+            start.assert_not_called()
+            data['options']['api_approved'] = True
+            self.assertEqual(self.request('POST','/api/run',json.dumps(data),**headers)[0],200)
+            self.assertEqual(start.call_args.args[2].auth,'api')
 
     def test_sse_replays_only_events_after_last_id(self):
         with tempfile.TemporaryDirectory() as folder:
