@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import secrets
 import subprocess
+import sys
 from threading import Lock, Thread
 import time
 
@@ -17,12 +18,34 @@ from .runtime import project_settings, service
 from .workspace import default_path
 
 
+RATE_LIMIT_COOLDOWN = 3600
+IDLE_EXIT = 1800
 NATIVE_RUN_PROMPT = 'Native MCP session'
 REVIEWABLE_STATES = ('completed', 'validation_failed')
 
 
 def token_file():
     return default_path()/'.agentforge'/'native.token'
+
+
+def start_service(port):
+    """Launch the web service in the background on first use; it exits after IDLE_EXIT seconds idle."""
+    flags = 0x00000008|0x08000000 if sys.platform=='win32' else 0  # DETACHED_PROCESS|CREATE_NO_WINDOW
+    token_file().unlink(missing_ok=True)  # left behind by a killed service; wait for the new one
+    subprocess.Popen([sys.executable,'-X','utf8','-m','agentforge.cli','web','--no-open','--port',str(port),
+                      '--idle-exit',str(IDLE_EXIT)],cwd=str(Path(__file__).resolve().parent.parent),
+                     stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+                     creationflags=flags,close_fds=True)
+    deadline = time.monotonic()+30
+    while time.monotonic()<deadline:
+        try:
+            if token_file().read_text(encoding='ascii').strip():
+                time.sleep(0.5)
+                return
+        except OSError:
+            pass
+        time.sleep(0.3)
+    raise ValueError('AgentForge service did not start; run Start-AgentForge.cmd --no-open --debug to see why.')
 
 
 class NativeGateway:
@@ -75,6 +98,9 @@ class NativeGateway:
             if mode=='direct' or not approved:
                 return {'route':'script' if route['route']=='script' else 'codex',
                         'reason':'Direct mode or free OpenRouter worker access is disabled.'}
+            if route['route'] not in ('script',) and agent.store.rate_limited_since(time.time()-RATE_LIMIT_COOLDOWN):
+                return {'route':'codex','limited':True,
+                        'reason':'Free OpenRouter workers hit a rate limit recently; use local subagents.'}
             if route['route']!='trial':
                 return route
             models,_ = discover_models()
@@ -190,9 +216,15 @@ class Bridge:
         if name == 'agentforge_set_project' and self.model:
             args = {**args,'model':self.model}
         try:
-            token = token_file().read_text(encoding='ascii').strip()
-        except OSError as exc:
-            raise ValueError('Start AgentForge with Start-AgentForge.cmd --no-open.') from exc
+            return self._post(name,args)
+        except (OSError,ConnectionError):
+            if name=='close':
+                raise
+            start_service(self.port)
+            return self._post(name,args)
+
+    def _post(self, name, args):
+        token = token_file().read_text(encoding='ascii').strip()
         conn = HTTPConnection('127.0.0.1',self.port,timeout=40)
         try:
             body = json.dumps(dict(session=self.session,coordinator=self.coordinator,name=name,args=args))
