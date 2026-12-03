@@ -23,6 +23,7 @@ TOOLS = [
     {"name":"agentforge_stop","description":"Stop the AgentForge queue scheduler.","inputSchema":{"type":"object","properties":{}}},
     {"name":"agentforge_logs","description":"Read recent worker log lines.","inputSchema":{"type":"object","properties":{"task_id":{"type":"string"}}}},
     {"name":"agentforge_review","description":"Record Codex's actual review outcome for a completed worker; builds measured model acceptance/rework statistics.","inputSchema":{"type":"object","properties":{"task_id":{"type":"string"},"accepted":{"type":"boolean"},"rework":{"type":"boolean"}},"required":["task_id","accepted","rework"]}},
+    {"name":"agentforge_integrated","description":"Record that Codex has applied a reviewed and accepted worker result to the target workspace.","inputSchema":{"type":"object","properties":{"task_id":{"type":"string"}},"required":["task_id"]}},
 ]
 
 
@@ -64,6 +65,9 @@ class Server:
         if name == "agentforge_review":
             svc=service();svc.store.record_review(args["task_id"],accepted=args["accepted"],rework=args["rework"])
             return {"model_performance":svc.store.model_stats()}
+        if name == 'agentforge_integrated':
+            service().store.record_integration(args['task_id'])
+            return {'integrated':True}
         raise ValueError("Unknown AgentForge tool")
 
     def _service(self):

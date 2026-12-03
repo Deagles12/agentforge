@@ -1,56 +1,46 @@
 # AgentForge
 
-Local Windows control plane for independent OpenCode coding workers. Codex remains the architect and reviewer; AgentForge provides task isolation, model discovery, queue controls, logs, and provider-reported usage.
+Локальна панель для запуску задач розробки на Windows. Ти описуєш завдання, Codex планує виконання й перевіряє зміни, а AgentForge запускає незалежні підзадачі в окремих Git worktree, коли історія рев’ю підтверджує якість безкоштовних воркерів.
 
-## Requirements
+## Швидкий старт
 
-- Windows 10/11, Python 3.10+, Git, and OpenCode CLI on `PATH`.
-- OpenCode model authentication configured separately by the user. AgentForge never prints credentials. Paid models are excluded unless explicitly enabled.
+1. Встанови Python 3.10+, Git, Codex CLI та OpenCode CLI. Команди мають бути доступні в `PATH`.
+2. У терміналі виконай `codex login` і увійди у свій акаунт ChatGPT.
+3. Запусти [Start-AgentForge.cmd](Start-AgentForge.cmd). Панель відкриється у браузері на [127.0.0.1:8765](http://127.0.0.1:8765/).
+4. У блоці **Підключення** збережи свій ключ OpenRouter. Панель перевіряє ключ і зберігає його у Windows Credential Manager.
+5. Натисни **Відкрити**, щоб перейти до папки `workspace` поруч із AgentForge. Вона створюється автоматично як окремий Git-репозиторій. Розмісти там потрібні файли.
+6. Опиши задачу, підтвердь дозвіл використовувати необхідні файли через OpenRouter і натисни **Виконати**. Для запуску через панель потрібні ключ і дозвіл. Codex вирішує, чи потрібні воркери для конкретної задачі.
 
-## Start
+Для першої перевірки введи «Створи `hello.txt` зі словом Привіт і перевір його вміст». Переглянь результат у `workspace`, а звіт — у **Консолі**.
+
+## Як стежити за виконанням
+
+- **Огляд** показує стан Codex, активних воркерів, перевірки, рев’ю та інтеграцію. Якщо Codex виконав усе сам, список воркерів може бути порожнім.
+- **Завдання** підтримують пошук, фільтри та сторінки. Натисни задачу, щоб побачити перевірку, рев’ю, локальні зміни, worktree та журнал. Повтор створює окрему спробу й зберігає попередню.
+- **Консоль** об’єднує події Codex, MCP, воркерів і перевірок. Записи можна фільтрувати, копіювати та експортувати. Після втрати SSE клієнт підтягує пропущені події за їхнім ID.
+- **Історія** зберігає запити, деталі та підсумки сесій у локальній SQLite. **Використання** показує повідомлені токени та витрати окремо для Codex і воркерів.
+- **Налаштування** містять ключ OpenRouter, діагностику, дозволені безкоштовні моделі, кількість воркерів і повторів. Ширина панелей і стан навігації зберігаються в браузері.
+- **Пауза черги** зупиняє видачу нових задач. Активні процеси продовжують роботу.
+- **Зупинити** завершує поточну сесію. Закриття вкладки залишає сервер запущеним. Щоб вимкнути сервер, натисни `Ctrl+C` у його терміналі.
+
+Якщо браузер не відкрився, скористайся адресою, яку надрукував сервер. Якщо порт зайнятий, запусти `.Start-AgentForge.cmd --port 8766`. Додай `--no-open`, щоб відкрити адресу вручну. Якщо запуск задачі заблоковано, перевір підказку під полем завдання. Про помилку входу в Codex повідомить його журнал, а статус входу можна перевірити командою `codex login status`.
+
+## Файли, моделі та перевірка
+
+- Панель доступна лише з цього комп’ютера. Для вебсесії використовуються лише моделі OpenRouter з позначкою `:free`. Дозволяй передачу файлів лише для проєктів, джерела яких можна обробляти через цього провайдера.
+- Стан задач зберігається в `workspace/.agentforge/state.sqlite3`, зміни воркерів — у локальних worktree під `workspace/.agentforge/worktrees`. Codex перевіряє й інтегрує прийняті зміни. AgentForge не виконує push.
+- Воркери отримують файли з поточного Git-коміту (`HEAD`). Якщо хочеш делегувати роботу над доданими файлами, спочатку збережи їх у локальному коміті.
+- Дані про точність маршрутизації та виміряне використання наведено у [звіті вимірювань](docs/benchmark-status.md).
+
+## Інтеграція з Codex і CLI
+
+Панель сама підключає MCP на час вебсесії. Для роботи з AgentForge зі звичайного чату Codex запусти з кореня репозиторію:
 
 ```powershell
-python -m agentforge.cli models
-python -m agentforge.cli project D:\path\to\git-project
-python -m agentforge.cli gui
+powershell -ExecutionPolicy Bypass -File .scriptsinstall.ps1
+python -m agentforge.cli project D:path	ogit-project
 ```
 
-Codex should use ordinary scripts for routine commands, keep architecture and high-risk decisions, and delegate only bounded independent changes. `agentforge_recommend` applies that policy and requires measured quality before automatic worker routing. `agentforge_enqueue` accepts a short context, scoped file list, and unittest module names; the host runs only those named tests after the worker exits, avoiding test output in model context. Use `agentforge_start` or the GUI to run queued tasks. Each task gets a local branch and worktree beneath `<project>/.agentforge/worktrees`; workers never push. Review changes there and merge or cherry-pick only after Codex review.
+Скрипт додає MCP та [скіл agent-swarm](skills/agent-swarm/SKILL.md), якщо їх ще немає. Вибір проєкту командою `project` стосується CLI, MCP і Tkinter. Браузерна панель працює зі своєю папкою `workspace`.
 
-## MCP
-
-Run `python -m agentforge.cli mcp` over stdio. The Codex MCP registration is installed by the setup script. The MCP server exposes model discovery, queue status, enqueue, logs, and start/pause/stop tools.
-
-## GUI
-
-The Tkinter panel is a small operations view. Task creation stays in Codex; the panel shows workers/tasks, status, logs, actual token/cost fields when OpenCode reports them, and queue controls/settings.
-
-## Web dashboard
-
-Run on the computer that holds the Git workspace:
-
-    python -m agentforge.cli web --project D:/path/to/git-project
-
-The browser opens at http://127.0.0.1:8765/. Omit the project flag to use the project selected in AgentForge. Use --no-open to prevent opening a browser or --port to pick another local port.
-
-The dashboard shows live queue state, worker count, tasks, validation, logs and measured token and cost totals. Create and review tasks in Codex. Use the dashboard or the desktop GUI as the main queue controller, not both: Stop pauses scheduling across the project and terminates only workers started by that dashboard process. The dashboard binds to loopback and is not a public web service. Closing the tab does not stop the local server; press Ctrl+C in its terminal.
-
-## Safety and data
-
-- `allow_paid` defaults to `false`; free OpenCode models are preferred.
-- A hard budget keeps paid models disabled because providers do not expose a reliable per-call cap.
-- No Python packages are required at runtime.
-- SQLite stores task state at `<project>/.agentforge/state.sqlite3`.
-- Codex review outcomes and actual provider tokens build per-model acceptance, rework, and token-efficiency history. Automatic routing starts only after at least three reviewed low-risk tasks with 75% acceptance (five for medium-risk tasks at 85%). At most two retries are allowed per task.
-- Worker process environments exclude API key/token/secret variables and ask OpenCode to load an MCP-disabled config overlay. OpenCode's own saved provider authentication remains local.
-- No push command is issued. Worker branches and worktrees remain local for review.
-- API request quota is displayed as “not reported” because the installed provider interface did not expose quota data during setup.
-- Use only providers approved for the repository's source. A model appearing in discovery does not mean its terms or access are approved.
-
-## Measured usage
-
-The three-task free-model smoke test, including actual provider tokens and the blocked Codex baseline setup, is documented in [`docs/benchmark-status.md`](docs/benchmark-status.md). It does not establish a 60–80% savings claim.
-
-## Setup
-
-From the repo, run `powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1`. It installs the global Codex `agent-swarm` skill and registers a new `agentforge` MCP server through `codex mcp add`, preserving other MCP entries. Run `python -m unittest discover -v` for local checks.
+Для перевірки репозиторію виконай `python -m unittest discover -v`. Додаткові пакети Python для запуску не потрібні.

@@ -55,20 +55,24 @@ def read_key():
         lib.CredFree(ptr)
 
 
+def probe_openrouter(key=None):
+    conn = http.client.HTTPSConnection("openrouter.ai", timeout=10)
+    try:
+        headers = {"Authorization": "Bearer " + key} if key else {}
+        conn.request("GET", "/api/v1/key" if key else "/api/v1/models", headers=headers)
+        return conn.getresponse().status
+    except (OSError, http.client.HTTPException):
+        raise CredentialError("Не вдалося підключитися до OpenRouter.") from None
+    finally:
+        conn.close()
+
+
 def save_key(key):
     if not isinstance(key, str) or len(key) > 256 or not PATTERN.fullmatch(key):
         raise CredentialError("Invalid OpenRouter API key format.")
     lib = api()
-    conn = http.client.HTTPSConnection("openrouter.ai", timeout=10)
-    try:
-        conn.request("GET", "/api/v1/key", headers={"Authorization": "Bearer " + key})
-        status = conn.getresponse().status
-        if status != 200:
-            raise CredentialError("OpenRouter rejected the key or is unavailable.")
-    except (OSError, http.client.HTTPException):
-        raise CredentialError("Could not verify the OpenRouter key.") from None
-    finally:
-        conn.close()
+    if probe_openrouter(key) != 200:
+        raise CredentialError("OpenRouter rejected the key or is unavailable.")
     data = bytearray(key.encode("utf-8"))
     blob = (c.c_ubyte * len(data)).from_buffer(data)
     cred = Credential()

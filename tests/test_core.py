@@ -26,9 +26,8 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(Settings(retries=99).retries,2)
 
     def test_agentforge_mcp_worker_guard_detects_nested_workers(self):
-        import os
         from unittest.mock import patch
-        with patch.dict(os.environ,{"AGENTFORGE_WORKER":"1"}):
+        with patch("agentforge.config.os.environ", {"AGENTFORGE_WORKER": "1"}):
             self.assertTrue(is_worker_process())
 
     def test_mcp_exposes_scoped_validation_and_review_tools(self):

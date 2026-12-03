@@ -4,9 +4,12 @@ import socket
 import json
 import threading
 import unittest
+import tempfile
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 from agentforge.web import Dashboard, handler
+from agentforge.db import Store
 
 
 class ObservedServer(ThreadingHTTPServer):
@@ -85,3 +88,26 @@ class WebTests(unittest.TestCase):
             payload = json.dumps({"task": "Example", "approved": True, "project": "D:/unrelated"})
             self.assertEqual(self.request("POST", "/api/run", payload, Origin=origin, **headers)[0], 200)
             start.assert_called_once_with("Example")
+
+    def test_sse_replays_only_events_after_last_id(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store(Path(folder)/'state.sqlite3')
+            self.dashboard.agent = Mock(store=store)
+            first = store.begin_run('Recorded')
+            earlier = store.event_cursor()
+            store.emit('mcp','mcp.tool','Replay me',run_id=first)
+            conn = HTTPConnection('127.0.0.1',self.server.server_port,timeout=3)
+            try:
+                conn.request('GET','/api/stream?after=0',headers={'Last-Event-ID':str(earlier)})
+                response = conn.getresponse()
+                self.assertEqual(response.status,200)
+                self.assertEqual(response.getheader('Content-Type'),'text/event-stream; charset=utf-8')
+                self.assertEqual(response.fp.readline(),b'retry: 1500\n')
+                self.assertEqual(response.fp.readline(),b': connected\n')
+                self.assertEqual(response.fp.readline(),b'\n')
+                self.assertEqual(response.fp.readline(),f'id: {earlier+1}\n'.encode())
+                data = json.loads(response.fp.readline()[6:])
+                self.assertEqual(data['run_id'],first)
+                self.assertEqual(data['message'],'Replay me')
+            finally:
+                conn.close()

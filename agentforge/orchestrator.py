@@ -15,6 +15,7 @@ from .db import Store
 from .credentials import read_key, redact
 from .providers import choose_model, discover_models, resolve_opencode
 from .routing import rank_models
+from .process_tree import ProcessTree, WorkspaceLock
 
 SECRET_PATTERN=re.compile(r"(?is)(?:-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:api[_-]?key|access[_-]?token|client[_-]?secret|password)\s*[:=]\s*[^\s,;]{8,}|\bBearer\s+[A-Za-z0-9._~+/-]{16,}|\b(?:sk-[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,})\b)")
 TEST_MODULE=re.compile(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$")
@@ -33,13 +34,24 @@ def validate_test_modules(modules: list[str]) -> list[str]:
     return values
 
 
-def run_validation(worktree: Path, modules: list[str], timeout: int = 180) -> subprocess.CompletedProcess:
+def run_validation(worktree: Path, modules: list[str], timeout: int = 180, on_start=None) -> subprocess.CompletedProcess:
     safe_modules=validate_test_modules(modules)
     if not safe_modules:
         return subprocess.CompletedProcess([],0,"","No validation requested")
-    return subprocess.run([sys.executable,"-m","unittest",*safe_modules,"-v"],cwd=worktree,
-                          env=validation_environment(),capture_output=True,text=True,
-                          timeout=max(1,min(180,int(timeout))))
+    command = [sys.executable,'-m','unittest',*safe_modules,'-v']
+    tree = ProcessTree()
+    process = tree.launch(command,cwd=worktree,env=validation_environment(),stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,errors='replace')
+    process.agentforge_tree = tree
+    try:
+        if on_start:
+            on_start(process)
+        stdout,stderr = process.communicate(timeout=max(1,min(180,int(timeout))))
+        return subprocess.CompletedProcess(command,process.returncode,stdout,stderr)
+    finally:
+        tree.close()
+        if process.poll() is None:
+            process.wait(timeout=5)
 
 
 def validation_environment(source: dict[str,str] | None = None) -> dict[str,str]:
@@ -49,14 +61,18 @@ def validation_environment(source: dict[str,str] | None = None) -> dict[str,str]
 
 
 def launch_worker(command: list[str], cwd: Path, env: dict[str,str]) -> subprocess.Popen:
-    return subprocess.Popen(command,cwd=cwd,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT,text=True,encoding="utf-8",errors="replace")
+    tree = ProcessTree()
+    process = tree.launch(command,cwd=cwd,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT,text=True,encoding="utf-8",errors="replace")
+    process.agentforge_tree = tree
+    return process
 
 
-def parse_usage_events(lines: list[str]) -> dict:
+def parse_usage_events(lines: list[str], *, include_cache=False) -> dict:
     inputs = outputs = 0
+    cached = 0
     cost = 0.0
-    found_tokens = found_cost = False
+    found_input = found_output = found_cache = found_cost = False
     for line in lines:
         try:
             event = json.loads(line)
@@ -66,17 +82,23 @@ def parse_usage_events(lines: list[str]) -> dict:
         tokens = part.get("tokens") if isinstance(part, dict) else None
         if isinstance(tokens, dict):
             if isinstance(tokens.get("input"), (int, float)):
-                inputs += int(tokens["input"]); found_tokens = True
-                cache=tokens.get("cache",{})
-                if isinstance(cache,dict):
-                    inputs+=sum(int(cache.get(key,0)) for key in ("read","write") if isinstance(cache.get(key,0),(int,float)))
+                inputs += int(tokens['input']); found_input = True
+            cache = tokens.get('cache')
+            if isinstance(cache,dict):
+                reported = [int(cache[key]) for key in ('read','write') if isinstance(cache.get(key),(int,float))]
+                if reported:
+                    cached += sum(reported)
+                    inputs += sum(reported)
+                    found_input = found_cache = True
             if isinstance(tokens.get("output"), (int, float)):
-                outputs += int(tokens["output"]); found_tokens = True
+                outputs += int(tokens['output']); found_output = True
         if isinstance(part.get("cost"), (int, float)):
             cost += float(part["cost"]); found_cost = True
-    return {"input_tokens": inputs if found_tokens else None,
-            "output_tokens": outputs if found_tokens else None,
-            "cost_usd": cost if found_cost else None}
+    usage = {'input_tokens':inputs if found_input else None,'output_tokens':outputs if found_output else None,
+             'cost_usd':cost if found_cost else None}
+    if include_cache:
+        usage['cached_input_tokens'] = cached if found_cache else None
+    return usage
 
 
 class AgentForge:
@@ -91,6 +113,10 @@ class AgentForge:
         self._running: set[str] = set()
         self._processes: dict[str, subprocess.Popen] = {}
         self._process_lock=threading.Lock()
+        self._scheduler_lock = threading.Lock()
+        self.run_id = os.environ.get('AGENTFORGE_RUN_ID')
+        self.openrouter_only = os.environ.get('AGENTFORGE_OPENROUTER_ONLY') == '1'
+        self.stop_when_drained = False
 
     def enqueue(self, title: str, prompt: str, depends_on: list[str] | None = None,
                 context: str = "", files: list[str] | None = None, tests: list[str] | None = None) -> str:
@@ -110,16 +136,39 @@ class AgentForge:
                 raise ValueError("Secret-looking files cannot be included in worker scope")
             safe_files.append(raw.replace("\\","/"))
         test_modules=validate_test_modules(tests or [])
-        return self.store.add_task(title.strip()[:160], prompt.strip()[:4000], depends_on, context.strip()[:4000], safe_files,test_modules)
+        return self.store.add_task(title.strip()[:160], prompt.strip()[:4000], depends_on, context.strip()[:4000], safe_files,test_modules,
+                                   run_id=os.environ.get('AGENTFORGE_RUN_ID'))
 
     def start(self) -> None:
-        self._stop.clear()
-        self.store.set_control("queue", "running")
-        self.store.set_control("max_workers", str(worker_slots(self.settings.max_workers)))
-        if self._thread and self._thread.is_alive():
-            return
-        self._thread = threading.Thread(target=self._run_loop, name="agentforge-scheduler", daemon=True)
-        self._thread.start()
+        with self._scheduler_lock:
+            if self._thread and self._thread.is_alive():
+                if self._stop.is_set():
+                    raise ValueError('Scheduler is stopping')
+                self.store.set_control('queue','running')
+                return
+            lease = WorkspaceLock(self.root / 'scheduler.lock')
+            lease.__enter__()
+            try:
+                self._stop.clear()
+                self.store.set_control('queue','running')
+                self.store.set_control('max_workers',str(worker_slots(self.settings.max_workers)))
+                self._thread = threading.Thread(target=self._owned_loop,args=(lease,),name='agentforge-scheduler',daemon=True)
+                self._thread.start()
+            except BaseException:
+                lease.__exit__()
+                raise
+
+    def _owned_loop(self, lease):
+        try:
+            self._run_loop()
+        finally:
+            lease.__exit__()
+
+    def _register_validation(self, task_id, process):
+        with self._process_lock:
+            self._processes[task_id] = process
+            if self._stop.is_set():
+                process.agentforge_tree.close()
 
     def pause(self) -> None:
         self.store.set_control("queue", "paused")
@@ -130,7 +179,7 @@ class AgentForge:
         with self._process_lock: processes=list(self._processes.values())
         for process in processes:
             if process.poll() is None:
-                process.terminate()
+                process.agentforge_tree.close()
 
     def _run_loop(self) -> None:
         with ThreadPoolExecutor(max_workers=worker_slots(self.settings.max_workers)) as pool:
@@ -139,11 +188,14 @@ class AgentForge:
                 if self.store.get_control("queue", "running") == "running":
                     slots = worker_slots(self.settings.max_workers) - len(futures)
                     if slots > 0:
-                        for task in self.store.claim_ready_tasks(worker_slots(self.settings.max_workers)):
+                        for task in self.store.claim_ready_tasks(worker_slots(self.settings.max_workers),self.run_id):
                             if task["id"] in self._running:
                                 continue
                             self._running.add(task["id"])
                             futures[pool.submit(self._run_task, task)] = task["id"]
+                    if self.stop_when_drained and not futures:
+                        self.pause()
+                        break
                 done = [f for f in futures if f.done()]
                 for future in done:
                     task_id = futures.pop(future)
@@ -164,6 +216,10 @@ class AgentForge:
                                      encoding="utf-8", errors="replace", timeout=10, check=True)
         isolation_flags = [flag for flag in ("--standalone", "--pure") if flag in help_result.stdout]
         models, discovery_error = discover_models(executable)
+        if self.openrouter_only:
+            models = [model for model in models if model.provider == 'openrouter' and model.free]
+        if self.settings.allowed_models:
+            models = [model for model in models if model.id in self.settings.allowed_models]
         if not models:
             raise RuntimeError(discovery_error or "OpenCode returned no models")
         settings=self.settings
@@ -188,10 +244,12 @@ class AgentForge:
         branch = "agentforge/" + task["id"]
         if worktree.exists():
             raise RuntimeError(f"Worktree already exists; inspect it before retrying: {worktree}")
-        added = subprocess.run(["git", "-C", str(self.workspace), "worktree", "add", "-b", branch, str(worktree), "HEAD"], capture_output=True, text=True, timeout=30)
+        base = subprocess.run(['git','-C',str(self.workspace),'rev-parse','HEAD'],capture_output=True,
+                              text=True,timeout=10,check=True).stdout.strip()
+        added = subprocess.run(["git", "-C", str(self.workspace), "worktree", "add", "-b", branch, str(worktree), base], capture_output=True, text=True, timeout=30)
         if added.returncode:
             raise RuntimeError(added.stderr.strip() or "Git worktree creation failed")
-        self.store.update_task(task["id"], status="running", worktree=str(worktree), attempts=0)
+        self.store.update_task(task["id"], status="running", worktree=str(worktree), attempts=0,base_commit=base)
         prompt = (
             "You are an independent coding worker. Work only in this repository. "
             "Do not push, publish, or access files outside this workspace. Do not invoke AgentForge or recursively spawn workers. "
@@ -201,7 +259,8 @@ class AgentForge:
             ("\n\nRelevant context (concise):\n"+task["context"] if task.get("context") else "")+
             ("\n\nFiles in scope:\n"+"\n".join("- "+p for p in json.loads(task.get("files_json") or "[]")) if task.get("files_json") else "")
         )
-        total_in=total_out=0; known_in=known_out=False; total_cost=0.0; known_cost=False; last_error=None
+        usage = dict.fromkeys(('input_tokens','output_tokens','cached_input_tokens','cost_usd'))
+        last_error = None
         max_attempts=1+settings.retries
         for attempt in range(max_attempts):
             model_id=candidates[attempt % len(candidates)]
@@ -213,32 +272,51 @@ class AgentForge:
                 key = read_key()
                 if key:
                     attempt_env["OPENROUTER_API_KEY"] = key
-            process=launch_worker(command,worktree,attempt_env)
-            with self._process_lock:self._processes[task["id"]]=process
-            lines=[]
-            for line in process.stdout:
-                safe_line = redact(line.rstrip())
-                lines.append(safe_line);self.store.log(task["id"],"INFO",safe_line)
-            code=process.wait()
-            with self._process_lock:self._processes.pop(task["id"],None)
-            usage=parse_usage_events(lines)
-            if usage["input_tokens"] is not None:total_in+=usage["input_tokens"];known_in=True
-            if usage["output_tokens"] is not None:total_out+=usage["output_tokens"];known_out=True
-            if usage["cost_usd"] is not None:total_cost+=usage["cost_usd"];known_cost=True
+            with self._process_lock:
+                if self._stop.is_set():
+                    self.store.update_task(task['id'],status='cancelled')
+                    return
+                process=launch_worker(command,worktree,attempt_env)
+                self._processes[task['id']]=process
+                self.store.update_task(task['id'],worker_pid=process.pid)
+            try:
+                for line in process.stdout:
+                    safe_line = redact(line.rstrip())
+                    for metric,value in parse_usage_events([safe_line],include_cache=True).items():
+                        if value is not None:
+                            usage[metric] = (usage[metric] or 0) + value
+                    try:
+                        event = json.loads(safe_line)
+                    except ValueError:
+                        event = None
+                    category = event.get('type') if isinstance(event,dict) else None
+                    level = {'error':'ERROR','warning':'WARNING'}.get(category,'INFO')
+                    self.store.log(task['id'],level,safe_line)
+                code=process.wait()
+            finally:
+                process.stdout.close()
+                with self._process_lock:
+                    self._processes.pop(task['id'],None)
+                    process.agentforge_tree.close()
             if code==0:break
             last_error=f"OpenCode exited with code {code}"
             if self._stop.is_set():break
-        self.store.update_task(task["id"],input_tokens=total_in if known_in else None,
-                               output_tokens=total_out if known_out else None,
-                               cost_usd=total_cost if known_cost else None)
+        self.store.update_task(task['id'],**usage)
+        if self._stop.is_set():
+            self.store.update_task(task['id'],status='cancelled')
+            return
         if code:
             self.store.update_task(task["id"],status="failed",error=last_error or "Worker stopped")
             self.store.log(task["id"],"ERROR",f"{last_error or 'Worker stopped'}; local worktree retained for inspection")
         else:
             modules=json.loads(task.get("tests_json") or "[]")
             if modules:
+                self.store.update_task(task['id'],status='testing')
                 try:
-                    result=run_validation(worktree,modules)
+                    result=run_validation(worktree,modules,on_start=lambda process:self._register_validation(task['id'],process))
+                    if self._stop.is_set():
+                        self.store.update_task(task['id'],status='cancelled')
+                        return
                     output=redact((result.stdout+"\n"+result.stderr).strip())
                     self.store.log(task["id"],"INFO",output or "Host-side unittest validation produced no output")
                     if result.returncode:
@@ -252,5 +330,8 @@ class AgentForge:
                     self.store.update_task(task["id"],status="validation_failed",error="Validation timed out after 180 seconds")
                     self.store.log(task["id"],"ERROR","Validation timed out; no automatic model retry was made")
                     return
+                finally:
+                    with self._process_lock:
+                        self._processes.pop(task['id'],None)
             self.store.update_task(task["id"],status="completed",error=None)
             self.store.log(task["id"],"INFO","Worker and requested validation completed; changes remain in its local worktree for Codex review")

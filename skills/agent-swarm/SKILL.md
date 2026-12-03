@@ -1,32 +1,24 @@
 ---
 name: agent-swarm
-description: Route bounded coding work to measured, low-cost OpenCode workers while keeping architecture, risk, and integration in Codex.
+description: Use when implementing software with AgentForge MCP available and deciding whether to run a script, work in Codex, or delegate bounded work to an approved OpenCode provider.
 ---
 
 # AgentForge task routing
 
-Use the AgentForge MCP tools when they are available. Codex remains responsible for task decomposition, design decisions, integration, and final review.
+Codex owns the design, implementation plan, integration, and final verification. Consult `agentforge_recommend` before choosing an implementation route. Pass a short description, whether the work is independent, and its risk and complexity.
 
-## Decide whether a worker is worthwhile
+| Recommendation | Action |
+|---|---|
+| `script` | Use ordinary commands for repeatable work such as searching, formatting, or running tests. |
+| `codex` | Work in Codex. Keep architecture, security, migrations, and coupled changes here. |
+| `trial` | Use only in a disposable, non-private benchmark. Record actual review results before relying on automatic routing. |
+| `worker` | Delegate only an independent task with a clear acceptance check and approval to share its source with the selected provider. |
 
-1. Use ordinary commands for deterministic work such as running existing tests, formatting, linting, searching, and listing files. Do not spend a model call on these jobs.
-2. Keep architecture, security, authentication, migrations, deployment, permission changes, and tightly coupled edits in Codex.
-3. Split only independent, low or medium risk tasks with a clear acceptance check. Call `agentforge_recommend` before enqueueing.
-4. `trial` means use only for a disposable, non-private benchmark until Codex has recorded enough accepted reviews. Never treat an unreviewed completion as evidence of quality.
-5. If the task is coupled, unclear, or likely to require substantial integration, keep it in Codex.
+If the MCP server is unavailable, the provider is unapproved, or no eligible free worker is available, continue in Codex. Keep paid models disabled.
 
-## Keep worker context small
+## Dispatch and review
 
-- Send one bounded task, no conversation transcript.
-- Include only the relevant file paths and a short factual context summary (up to a few paragraphs).
-- State an observable acceptance check and pass the relevant unittest module names in `tests`. AgentForge runs those checks locally after the worker exits; don't spend model context running tests or summarizing their output.
-- Never include secrets, credentials, `.env`, unrelated source, or private context with an unapproved provider.
-- Do not give workers another agent's full output; summarize only the dependency facts they need.
-
-## Run and review
-
-- Use `agentforge_enqueue` with a concise title, prompt, relevant `files`, short `context`, and only the needed `tests` modules.
-- Use `agentforge_start` to run the bounded queue. Do not enable paid models unless the user has explicitly enabled and approved them.
-- Review the diff in the task's local worktree. Run relevant validation and integrate changes yourself.
-- Call `agentforge_review` with the observed accepted/rework outcome after review. This is the source of model quality history.
-- Do not push worker branches. Do not claim savings from model price alone; use paired benchmark evidence with actual token data and equal quality checks.
+1. Confirm the Git root with `agentforge_status`. Select it with `agentforge_set_project` when using a regular Codex chat. Dashboard sessions already use the dashboard workspace.
+2. Use `agentforge_enqueue` with one bounded task, the smallest relevant `files` list, brief `context`, and observable acceptance criteria. Add targeted unittest modules in `tests` when available. AgentForge runs them locally. Keep secrets and unrelated source out of the request.
+3. Use `agentforge_start` to start the queue. Follow progress with `agentforge_status` and use `agentforge_logs` for a specific task when needed.
+4. Inspect the worker’s local Git diff and verify the requested behavior. Use `agentforge_review` to record whether you accepted it and whether rework was required. Integrate accepted changes yourself and record the actual integration with `agentforge_integrated`. Report what you verified and anything still pending.
