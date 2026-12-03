@@ -135,6 +135,15 @@ class WebTests(unittest.TestCase):
                 with self.subTest(field=field), self.assertRaises(ValueError):
                     dashboard.configure({**data, field: paid})
 
+    def test_openrouter_worker_consent_defaults_on_and_preserves_opt_out(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'settings.json'
+            self.assertTrue(Settings.load(path).openrouter_consent)
+            path.write_text('{}', encoding='utf-8')
+            self.assertTrue(Settings.load(path).openrouter_consent)
+            Settings(openrouter_consent=False).save(path)
+            self.assertFalse(Settings.load(path).openrouter_consent)
+
     def test_saved_openrouter_consent_allows_launch_without_checkbox(self):
         self.dashboard.agent = Mock()
         self.dashboard.agent.settings.openrouter_consent = True

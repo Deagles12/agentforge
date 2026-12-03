@@ -16,7 +16,7 @@ class Settings:
     retries: int = 1
     opencode_command: str = "opencode"
     allowed_models: tuple[str, ...] = ()
-    openrouter_consent: bool = False
+    openrouter_consent: bool = True
     access_mode: str = 'workspace'
     access_directories: tuple[str, ...] = ()
     native_mode: str = 'auto'

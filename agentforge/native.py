@@ -74,7 +74,7 @@ class NativeGateway:
                                     complexity=args.get('complexity'),risk=args.get('risk'))
             if mode=='direct' or not approved:
                 return {'route':'script' if route['route']=='script' else 'codex',
-                        'reason':'Direct mode or missing saved consent for this project.'}
+                        'reason':'Direct mode or free OpenRouter worker access is disabled.'}
             if route['route']!='trial':
                 return route
             models,_ = discover_models()
