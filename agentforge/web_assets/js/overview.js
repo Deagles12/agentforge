@@ -298,39 +298,125 @@ function taskChart(totals) {
   drawing.append(text);
   $('task-chart').replaceChildren(drawing,legend);
 }
+const seriesNames = {codex:'Codex',claude:'Claude Code',openrouter:'OpenRouter'};
+const seriesColors = {codex:'#85a9d8',claude:'#e8c17b',openrouter:'#83cba4'};
+function metricValue(point,metric) {
+  if (metric==='cache_creation_tokens') return point.cache_creation_tokens ?? point.cache_creation_input_tokens;
+  if (metric!=='total') return point[metric];
+  const values = [point.input_tokens,point.output_tokens];
+  if (point.provider==='claude') values.push(point.cached_input_tokens,point.cache_creation_input_tokens);
+  return sum(values);
+}
+function chartFilter(id,values,label) {
+  const select = $(id);
+  const chosen = select.value;
+  const unique = [...new Set(values.filter(Boolean))].sort();
+  const signature = JSON.stringify(unique);
+  if (select.dataset.signature!==signature) {
+    select.dataset.signature=signature;
+    select.replaceChildren(new Option(label,''),...unique.map(value=>new Option(value,value)));
+    if (unique.includes(chosen)) select.value=chosen;
+  }
+}
 function tokenChart() {
   if (!overview) return;
   const metric = $('token-kind').value;
   const source = $('token-provider').value;
-  const measurements = source==='workers' ? overview.workers : overview.coordinator.filter(row=>(row.coordinator || 'codex')===source);
-  const points = measurements.filter(row=>row[metric]!=null).sort((a,b)=>a.at-b.at);
+  const measurements = (overview.usage_series || []).filter(row=>!source || row.provider===source);
+  chartFilter('token-model',measurements.map(row=>row.model),'Усі моделі');
+  chartFilter('token-agent',measurements.map(row=>row.task_id),'Усі агенти');
+  const model = $('token-model').value;
+  const agent = $('token-agent').value;
+  const points = measurements.filter(row=>(!model || row.model===model) && (!agent || row.task_id===agent) &&
+    metricValue(row,metric)!=null);
   $('token-sparkline').replaceChildren();
-  if (!points.length) return fallback('token-chart','Провайдер не повідомив токени за цей період.');
-  const max = Math.max(1,...points.map(point=>point[metric]));
-  const start = points.at(0).at;
-  const end = points.at(-1).at;
-  const drawing = chart('0 0 320 115','Використання токенів у часі');
-  for (const y of [10,40,70,100]) drawing.append(svg('line',{x1:8,x2:310,y1:y,y2:y,class:'chart-grid'}));
-  const coords = points.map((point,index)=>{
-    const x = start===end ? (points.length===1?159:8+302*index/(points.length-1)) : 8+302*(point.at-start)/(end-start);
-    return [x,100-90*point[metric]/max];
-  });
-  if (coords.length > 1) {
-    const mini = chart('0 0 320 115','Тренд токенів');
-    mini.append(svg('polyline',{points:coords.map(pair=>pair.join(',')).join(' '),fill:'none',class:'chart-line'}));
-    $('token-sparkline').append(mini);
+  if (!points.length) {
+    display('token-updated','');
+    return fallback('token-chart','Очікується статистика провайдера.');
   }
-  drawing.append(svg('polyline',{points:coords.map(pair=>pair.join(',')).join(' '),fill:'none',class:'chart-line'}));
-  coords.forEach(([x,y],index)=>{
-    const dot = svg('circle',{cx:x,cy:y,r:points.length>25?1.8:3,class:'chart-dot'});
-    const title = svg('title',{});
-    title.textContent = date(points[index].at)+' · '+num(points[index][metric]);
-    dot.append(title);
-    drawing.append(dot);
-  });
+  const groups = new Map();
+  for (const point of points) {
+    if (!groups.has(point.provider)) groups.set(point.provider,[]);
+    const series = groups.get(point.provider);
+    series.push({at:point.at,value:(series.at(-1)?.value ?? 0)+metricValue(point,metric)});
+  }
+  const values = [...groups.values()].flat().map(point=>point.value);
+  const max = Math.max(1,...values), min = Math.min(0,...values);
+  const start = points.at(0).at, end = points.at(-1).at;
+  const drawing = chart('0 0 320 115','Підтверджені показники використання у часі');
+  for (const y of [10,40,70,100]) drawing.append(svg('line',{x1:8,x2:310,y1:y,y2:y,class:'chart-grid'}));
+  const legend = element('div',null,'chart-range');
+  const formatter = metric==='cost_usd'?cost:num;
+  for (const [provider,series] of groups) {
+    const color = seriesColors[provider] || '#a4aab5';
+    const coords = series.map(point=>[start===end?159:8+302*(point.at-start)/(end-start),100-90*(point.value-min)/(max-min)]);
+    const path = {points:coords.map(pair=>pair.join(',')).join(' '),fill:'none',stroke:color,'stroke-width':2};
+    drawing.append(svg('polyline',path));
+    if (coords.length>=2) {
+      let mini=$('token-sparkline').querySelector('svg');
+      if (!mini) {
+        mini=chart('0 0 320 115','Тренд використання');
+        $('token-sparkline').append(mini);
+      }
+      mini.append(svg('polyline',path));
+    }
+    coords.forEach(([x,y],index)=>{
+      const dot=svg('circle',{cx:x,cy:y,r:coords.length>25?1.5:3,fill:color});
+      const title=svg('title',{});
+      title.textContent=date(series[index].at)+' · '+formatter(series[index].value);
+      dot.append(title);
+      drawing.append(dot);
+    });
+    legend.append(element('small',(seriesNames[provider]||provider)+' · '+formatter(series.at(-1).value)));
+  }
   const range = element('div',null,'chart-range');
-  range.append(element('small',date(start)),element('small',num(sum(points.map(point=>point[metric])))+' токенів'),element('small',end!==start?date(end):''));
-  $('token-chart').replaceChildren(drawing,range);
+  range.append(element('small',date(start)),element('small',end!==start?date(end):''));
+  $('token-chart').replaceChildren(drawing,range,legend);
+  const active = ['starting','running','stopping'].includes(snapshot?.run?.state) || snapshot?.active>0;
+  display('token-updated','Оновлено '+date(end)+(active?' · Очікується наступна статистика провайдера':'')+
+    (metric==='cost_usd' && groups.has('claude')?' · Claude: оцінка CLI':''));
+}
+function usageByModel(points) {
+  const groups = new Map();
+  for (const point of points) {
+    const key = JSON.stringify([point.provider,point.model]);
+    if (!groups.has(key)) groups.set(key,{provider:point.provider,model:point.model,rows:[],tasks:new Set()});
+    const group = groups.get(key);
+    group.rows.push(point);
+    if (point.task_id) group.tasks.add(point.task_id);
+  }
+  if (!groups.size) return fallback('usage-by-model','Провайдери ще не повідомили статистику.');
+  const table = element('table',null,'model-usage-table');
+  const head = element('tr');
+  for (const title of ['Модель','Джерело','Вхід','Вихід','Кеш','Вартість','Завдання']) head.append(element('th',title));
+  const header=element('thead');
+  header.append(head);
+  const body=element('tbody');
+  for (const group of groups.values()) {
+    const row=element('tr');
+    const model=element('td');
+    if (group.model) {
+      const button=element('button',group.model);
+      button.type='button';
+      button.onclick=()=>{
+        if ([...$('token-provider').options].some(option=>option.value===group.provider)) $('token-provider').value=group.provider;
+        $('token-agent').value='';
+        tokenChart();
+        $('token-model').value=group.model;
+        tokenChart();
+        $('token-chart').scrollIntoView({block:'nearest'});
+      };
+      model.append(button);
+    } else model.textContent='—';
+    row.append(model);
+    for (const value of [seriesNames[group.provider]||group.provider,num(sum(group.rows.map(point=>point.input_tokens))),
+      num(sum(group.rows.map(point=>point.output_tokens))),num(sum(group.rows.map(point=>point.cached_input_tokens))),
+      cost(sum(group.rows.map(point=>point.cost_usd)))+(group.provider==='claude'?' · оцінка':''),
+      group.tasks.size?num(group.tasks.size):'—']) row.append(element('td',value));
+    body.append(row);
+  }
+  table.append(header,body);
+  $('usage-by-model').replaceChildren(table);
 }
 function bar(value,max,label) {
   const meter = element('meter');
@@ -393,6 +479,7 @@ export async function loadOverview() {
   metricValues();
   taskChart(data.totals);
   tokenChart();
+  usageByModel(data.usage_series || []);
   workerChart();
   modelChart(data.models);
   costChart(data);
@@ -414,3 +501,5 @@ export async function loadOverview() {
 }
 $('token-provider').onchange = tokenChart;
 $('token-kind').onchange = tokenChart;
+$('token-model').onchange = tokenChart;
+$('token-agent').onchange = tokenChart;

@@ -24,13 +24,15 @@ class CoordinatorOptions:
         if not isinstance(data,dict):
             raise ValueError('Invalid coordinator options.')
         model,effort,auth = (data.get('model',''),data.get('effort',''),data.get('auth','account'))
-        if not isinstance(model,str) or model.lower().startswith('sk-') or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,99}|',model):
+        if not isinstance(model,str) or len(model)>100 or model.lower().startswith('sk-') or not re.fullmatch(r'(?:[a-zA-Z0-9][a-zA-Z0-9_.:-]*(?:\[[a-zA-Z0-9-]+\])?)?',model):
             raise ValueError('Invalid model ID.')
         efforts = ('','low','medium','high','xhigh','max') if coordinator=='claude' else ('','low','medium','high','xhigh')
         if effort not in efforts or auth not in (('account','api') if coordinator=='claude' else ('account',)):
             raise ValueError('Invalid coordinator configuration.')
         if auth=='api' and data.get('api_approved') is not True:
             raise ValueError('Підтвердь платне використання Anthropic API для цієї сесії.')
+        if coordinator=='claude' and re.match(r'(?:claude-)?fable(?:$|[-\[])',model,re.I) and data.get('api_approved') is not True:
+            raise ValueError('Підтвердь можливе використання платних кредитів Claude для Fable.')
         return cls(model,effort,auth)
 
 
@@ -100,7 +102,7 @@ class CodexAdapter(CoordinatorAdapter):
         item = event.get('item') or {}
         if kind=='item.completed' and item.get('type')=='agent_message':
             run.result = redact(item.get('text',''))[:8000]
-            run.note(run.result)
+            run.response(run.result)
         elif kind=='item.completed' and item.get('type')=='mcp_tool_call':
             status = item.get('status')
             run.mcp_state = 'error' if status=='failed' else 'connected'
@@ -109,9 +111,11 @@ class CodexAdapter(CoordinatorAdapter):
             run.note(f"MCP: {item.get('tool','')} {status}"+(f' · {reason}' if reason else ''),
                      'mcp','error' if status=='failed' else 'info','mcp.tool')
         elif kind=='turn.completed' and isinstance(event.get('usage'),dict):
-            run.usage = {key:event['usage'].get(key) for key in ('input_tokens','cached_input_tokens','output_tokens')}
+            run.record_usage({key:event['usage'][key] for key in ('input_tokens','cached_input_tokens','output_tokens')
+                              if type(event['usage'].get(key)) is int and event['usage'][key]>=0},final=True)
         elif kind in ('turn.failed','error'):
-            run.note(event.get('message') or event.get('error') or kind,level='error')
+            error = event.get('message') or event.get('error') or kind
+            run.note(error.get('message',kind) if isinstance(error,dict) else error,level='error')
         if kind=='thread.started' and isinstance(event.get('model'),str):
             run.model = event['model']
         return None
@@ -122,6 +126,15 @@ MCP_ENV = ('PYTHONPATH','AGENTFORGE_PROJECT','AGENTFORGE_OPENROUTER_ONLY','AGENT
 
 class ClaudeAdapter(CoordinatorAdapter):
     id, name = 'claude','Claude Code'
+
+    def account_models(self, version):
+        aliases = [('opus','Opus'),('sonnet','Sonnet'),('haiku','Haiku'),('opusplan','Opus Plan')]
+        match = re.search(r'\b(\d+)\.(\d+)\.(\d+)\b',version or '')
+        if match and tuple(map(int,match.groups())) >= (2,1,265):
+            aliases.extend((('sonnet[1m]','Sonnet · 1M'),('opusplan[1m]','Opus Plan · 1M')))
+        if match and tuple(map(int,match.groups())) >= (2,1,321):
+            aliases.append(('fable','Fable'))
+        return [{'id':alias,'name':name,'availability':'unverified','effort':None} for alias,name in aliases]
 
     def environment(self, env, options):
         cleaned = super().environment(env,options)
@@ -141,16 +154,35 @@ class ClaudeAdapter(CoordinatorAdapter):
         return claude_code.auth_status(executable,cwd=root,env=env,timeout=20)
 
     def discover_models(self, key):
+        from urllib.parse import urlencode
+
         conn = http.client.HTTPSConnection('api.anthropic.com',timeout=10)
         try:
-            conn.request('GET','/v1/models?limit=100',headers={'Authorization':'Bearer '+key,'anthropic-version':'2026-10-21'})
-            response = conn.getresponse()
-            if response.status != 200:
-                raise ValueError(f'Anthropic Models API: HTTP {response.status}.')
-            return [{'id':row['id'],'effort':[
-                level for level,info in (row.get('capabilities',{}).get('effort') or {}).items()
-                if isinstance(info,dict) and info.get('supported') is True
-            ]} for row in json.loads(response.read())['data']]
+            models = {}
+            seen = set()
+            cursor = None
+            while True:
+                params = {'limit':100}
+                if cursor:
+                    params['after_id'] = cursor
+                conn.request('GET','/v1/models?'+urlencode(params),headers={'Authorization':'Bearer '+key,'anthropic-version':'2026-10-21'})
+                response = conn.getresponse()
+                if response.status != 200:
+                    detail = {401:'перевір ключ',403:'ключ не має доступу',429:'повтори після обмеження частоти запитів'}.get(response.status,'запит відхилено')
+                    raise ValueError(f'Anthropic Models API: HTTP {response.status}, {detail}.')
+                page = json.loads(response.read())
+                for row in page['data']:
+                    capabilities = row.get('capabilities') or {}
+                    effort = capabilities.get('effort')
+                    models[row['id']] = {'id':row['id'],'name':row.get('display_name') or row['id'],
+                                         'availability':'listed','capabilities':capabilities,'effort':None if effort is None else [
+                                             level for level,info in effort.items() if isinstance(info,dict) and info.get('supported') is True]}
+                if not page.get('has_more'):
+                    return list(models.values())
+                cursor = page.get('last_id')
+                if not cursor or cursor in seen:
+                    raise ValueError('Anthropic Models API повернув недійсний курсор.')
+                seen.add(cursor)
         except http.client.HTTPException as exc:
             raise ValueError('Не вдалося прочитати відповідь Anthropic Models API.') from exc
         finally:

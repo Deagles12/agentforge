@@ -1,5 +1,16 @@
 # Progress
 
+## Model selector and live usage
+
+- The launch form was collapsed and disabled submission when prerequisites failed, so users received no click feedback. The visible form now explains the blocker, supports Ctrl+Enter and shows coordinator replies and errors under the prompt.
+- A real dashboard HTTP request started Codex and reached AgentForge MCP. Codex then returned its usage-limit error before creating `test.txt`. The authenticated Claude run and browser click remain unverified.
+
+- Account mode previously had an empty model list because discovery only used the Anthropic Models API. The dropdown now uses documented CLI aliases with unverified availability in account mode, and a paged authenticated catalog in API mode. Selections are stored separately. The form also accepts custom IDs and bracket aliases.
+- Usage previously arrived in database-backed views only after the run or worker finished. Confirmed CLI measurements now update SQLite and emit SSE events before completion. Claude message fragments are merged by message ID and final totals reconcile the interim snapshot. Historical readings remain available.
+- Codex reported 81,157 input tokens, including 67,712 cached, and 77 output tokens in a live check. Verified the stored snapshot, usage event and trend totals against its CLI event. Codex may only expose usage at turn completion.
+- Installed official Claude Code 2.1.335 in isolated QA tools. Verified real executable detection, alias catalog and invocation with `--model sonnet`. The isolated CLI reported no login, so authenticated Sonnet/Opus runs and real Claude token streaming remain unverified. No Anthropic inference was made for QA.
+- Browser QA and screenshots remain unavailable because the embedded browser service module is missing. The live SSE connection and reconnection were tested against the local HTTP server.
+
 ## Coordinator integration and dashboard refinement
 
 - Shared runner uses separate Codex and Claude Code CLI adapters. Claude supports saved account authentication, explicit Anthropic API consent, model and effort selection, session MCP, and CLI-reported token and cost data.

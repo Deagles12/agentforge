@@ -307,3 +307,25 @@ h1,h2 { font-size: 14px; }
 .topology-node.mcp-node { margin-top: 6px; position: relative; }
 .topology-node.mcp-node::before { bottom: 100%; height: 6px; }
 .topology-node.mcp-node::after { content: none; }
+#secondary-charts > .panel:has(#usage-by-model) { grid-column: 1 / -1; }
+.model-usage-table button { border: 0; min-height: 22px; padding: 0; color: var(--good); text-align: left; }
+#token-model,#token-agent { min-width: 0; max-width: 100%; }
+main[data-view=overview] {
+  grid-template-areas: 'notice notice' 'compose compose' 'system system' 'metrics metrics' 'swarm charts'
+                       'session recent' 'secondary secondary';
+}
+main[data-view=overview]:not(:has(#notice:not([hidden]))) { grid-template-rows: 0 repeat(6,auto); }
+#compose { grid-area: compose; border: 1px solid var(--line); padding: 12px; gap: 8px; }
+#compose textarea { min-height: 100px; font-size: 14px; }
+.compose-options label { display: flex; align-items: center; gap: 5px; color: var(--muted); }
+.compose-options select { max-width: min(340px,70vw); }
+#run-workspace { overflow-wrap: anywhere; }
+#start.primary { display: inline-flex; align-items: center; gap: 6px; background: #22C55E; border-color: #22C55E; color: white; font-weight: 650; }
+#start.primary:hover:enabled { background: #16A34A; border-color: #16A34A; }
+#stop:enabled { background: #b42332; border-color: #b42332; color: white; }
+#run-feedback { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
+#run-reply { max-height: 210px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: 5px 0 0; }
+@media (max-width:1100px) {
+  main[data-view=overview] { grid-template-areas: 'notice' 'compose' 'system' 'metrics' 'swarm' 'charts' 'session' 'recent' 'secondary'; }
+  main[data-view=overview]:not(:has(#notice:not([hidden]))) { grid-template-rows: auto; }
+}

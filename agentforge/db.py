@@ -44,7 +44,7 @@ class Store:
                         "tests_json":"TEXT NOT NULL DEFAULT '[]'","validation_status":"TEXT NOT NULL DEFAULT 'not_requested'",
                         "reviewed":"INTEGER NOT NULL DEFAULT 0","accepted":"INTEGER NOT NULL DEFAULT 0",
                         "rework":"INTEGER NOT NULL DEFAULT 0", "run_id":"TEXT",
-                        "started_at":"REAL", "ended_at":"REAL", "cached_input_tokens":"INTEGER",
+                        "started_at":"REAL", "ended_at":"REAL", "cached_input_tokens":"INTEGER", "cache_creation_tokens":"INTEGER",
                         "worker_pid":"INTEGER", "integrated_at":"REAL", "retry_of":"TEXT", "base_commit":"TEXT"}
             for name,definition in migrations.items():
                 if name not in columns:db.execute(f"ALTER TABLE tasks ADD COLUMN {name} {definition}")
@@ -53,7 +53,7 @@ class Store:
                 started_at REAL NOT NULL, ended_at REAL, usage TEXT, result TEXT)""")
             run_columns = {row[1] for row in db.execute('PRAGMA table_info(runs)')}
             for name, definition in {'coordinator':"TEXT NOT NULL DEFAULT 'codex'",'requested_model':'TEXT',
-                                     'model':'TEXT','auth_method':'TEXT'}.items():
+                                     'model':'TEXT','auth_method':'TEXT','effort':'TEXT'}.items():
                 if name not in run_columns:
                     db.execute(f'ALTER TABLE runs ADD COLUMN {name} {definition}')
             existing_events = db.execute("SELECT 1 FROM sqlite_master WHERE name='events'").fetchone()
@@ -67,6 +67,10 @@ class Store:
                     FROM logs LEFT JOIN tasks ON tasks.id=logs.task_id ORDER BY logs.id""")
             db.execute("CREATE INDEX IF NOT EXISTS events_run ON events(run_id,id)")
             db.execute("CREATE INDEX IF NOT EXISTS events_task ON events(task_id,id)")
+            db.execute('''CREATE TABLE IF NOT EXISTS usage_samples (
+                id INTEGER PRIMARY KEY, entity TEXT NOT NULL, run_id TEXT, task_id TEXT,
+                provider TEXT NOT NULL, model TEXT, at REAL NOT NULL, usage TEXT NOT NULL, final INTEGER NOT NULL)''')
+            db.execute('CREATE INDEX IF NOT EXISTS samples_entity ON usage_samples(entity,id)')
             db.execute("CREATE INDEX IF NOT EXISTS tasks_run ON tasks(run_id,created)")
             db.execute("CREATE INDEX IF NOT EXISTS tasks_model ON tasks(model,created)")
             db.execute("CREATE INDEX IF NOT EXISTS tasks_retry ON tasks(retry_of)")
@@ -110,12 +114,12 @@ class Store:
         with self.connect() as db:
             return db.execute('SELECT COALESCE(MAX(id),0) FROM events').fetchone()[0]
 
-    def begin_run(self, prompt, coordinator='codex', *, requested_model=None):
+    def begin_run(self, prompt, coordinator='codex', *, requested_model=None, effort=None):
         run_id = uuid.uuid4().hex
         with self.connect() as db:
             now = time.time()
-            db.execute("INSERT INTO runs(id,prompt,state,started_at,coordinator,requested_model) VALUES(?,?,'starting',?,?,?)",
-                       (run_id,prompt,now,coordinator,requested_model))
+            db.execute("INSERT INTO runs(id,prompt,state,started_at,coordinator,requested_model,effort) VALUES(?,?,'starting',?,?,?,?)",
+                       (run_id,prompt,now,coordinator,requested_model,effort))
             db.execute("""INSERT INTO events(run_id,at,source,level,type,message)
                          VALUES(?,?,'system','info','run.starting','Сесія створена')""",(run_id,now))
         return run_id
@@ -128,6 +132,59 @@ class Store:
                 db.execute("""UPDATE tasks SET status='cancelled',updated=?,ended_at=?,error='Session ended'
                     WHERE run_id=? AND status IN ('queued','starting','running','testing')""",(ended_at,ended_at,run_id))
         self.emit('system','run.' + state,state,run_id=run_id)
+
+    def record_usage(self, usage, *, run_id=None, task_id=None, provider='codex', model=None, final=False):
+        if not usage or (not run_id and not task_id):
+            return
+        entity = ('task:' + task_id) if task_id else ('run:' + run_id)
+        payload = json.dumps(usage,sort_keys=True)
+        now = time.time()
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            previous = db.execute('SELECT usage,model,final FROM usage_samples WHERE entity=? ORDER BY id DESC LIMIT 1',(entity,)).fetchone()
+            if previous and tuple(previous)==(payload,model,int(final)):
+                return
+            if task_id:
+                row = db.execute('SELECT run_id FROM tasks WHERE id=?',(task_id,)).fetchone()
+                run_id = row['run_id'] if row else run_id
+                keys = ('input_tokens','output_tokens','cached_input_tokens','cache_creation_tokens','cost_usd')
+                db.execute('UPDATE tasks SET '+','.join(key+'=?' for key in keys)+' WHERE id=?',
+                           (*[usage.get(key) for key in keys],task_id))
+            else:
+                db.execute('UPDATE runs SET usage=?, model=COALESCE(?,model) WHERE id=?',(payload,model,run_id))
+            db.execute('INSERT INTO usage_samples(entity,run_id,task_id,provider,model,at,usage,final) VALUES(?,?,?,?,?,?,?,?)',
+                       (entity,run_id,task_id,provider,model,now,payload,int(final)))
+            db.execute("""INSERT INTO events(run_id,task_id,at,source,level,type,message)
+                       VALUES(?,?,?,?,'info','usage.snapshot','Показники використання оновлено')""",
+                       (run_id,task_id,now,'worker' if task_id else provider))
+
+    def usage_series(self, run_id=None, since=None, empty=False):
+        if empty:
+            return []
+        with self.connect() as db:
+            rows = db.execute('''WITH samples AS (
+                SELECT * FROM usage_samples WHERE (? IS NULL OR run_id=?) AND (? IS NULL OR at>=?) ORDER BY id DESC LIMIT 4000
+                ) SELECT s.*, (SELECT p.usage FROM usage_samples p WHERE p.entity=s.entity AND p.id<s.id ORDER BY p.id DESC LIMIT 1) previous_usage
+                    FROM samples s ORDER BY s.id''',(run_id,run_id,since,since))
+            points = []
+            for row in rows:
+                data = json.loads(row['usage'])
+                before = json.loads(row['previous_usage']) if row['previous_usage'] else {}
+                delta = {key:value-(before.get(key) or 0) for key,value in data.items()
+                         if isinstance(value,(int,float)) and (key!='turns')}
+                points.append(dict(delta,at=row['at'],provider=row['provider'],model=row['model'],task_id=row['task_id'],run_id=row['run_id']))
+            task_rows = db.execute('''SELECT id,run_id,model,COALESCE(ended_at,updated) at,input_tokens,output_tokens,
+                cached_input_tokens,cache_creation_tokens,cost_usd FROM tasks t WHERE (? IS NULL OR t.run_id=?)
+                AND (? IS NULL OR COALESCE(ended_at,updated)>=?) AND (input_tokens IS NOT NULL OR output_tokens IS NOT NULL OR cost_usd IS NOT NULL)
+                AND NOT EXISTS (SELECT 1 FROM usage_samples s WHERE s.entity='task:'||t.id) ORDER BY at DESC LIMIT 1000''',
+                (run_id,run_id,since,since))
+            points.extend(dict(row,provider='openrouter',task_id=row['id']) for row in task_rows)
+            run_rows = db.execute('''SELECT id,coordinator,model,COALESCE(ended_at,started_at) at,usage FROM runs r
+                WHERE (? IS NULL OR r.id=?) AND (? IS NULL OR COALESCE(ended_at,started_at)>=?) AND usage IS NOT NULL
+                AND NOT EXISTS (SELECT 1 FROM usage_samples s WHERE s.entity='run:'||r.id) ORDER BY at DESC LIMIT 1000''',
+                (run_id,run_id,since,since))
+            points.extend(dict(json.loads(row['usage']),provider=row['coordinator'],model=row['model'],at=row['at'],run_id=row['id']) for row in run_rows)
+        return sorted(points,key=lambda point:point['at'])
 
     def runs(self, limit=50, offset=0):
         with self.connect() as db:

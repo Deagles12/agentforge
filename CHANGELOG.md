@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Added separate Claude account and API model selectors, custom aliases, and model-specific effort hints.
+- Persisted live usage samples for coordinators and workers, with SSE refresh and filters by provider, model and agent.
+
 - Added coordinator adapters, model and effort settings, per-session Anthropic API consent, and separate Codex and Claude Code usage metrics.
 - Added a compact agent inspector and handled HTTP client disconnects on Windows without duplicate responses.
 

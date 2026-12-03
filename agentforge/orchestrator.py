@@ -70,26 +70,29 @@ def launch_worker(command: list[str], cwd: Path, env: dict[str,str]) -> subproce
 
 def parse_usage_events(lines: list[str], *, include_cache=False) -> dict:
     inputs = outputs = 0
-    cached = 0
+    cache_read = cache_write = None
     cost = 0.0
-    found_input = found_output = found_cache = found_cost = False
+    found_input = found_output = found_cost = False
     for line in lines:
         try:
             event = json.loads(line)
         except (ValueError, TypeError):
             continue
-        part = event.get("part", {}) if isinstance(event, dict) else {}
+        part = event.get('part',{}) if isinstance(event,dict) and event.get('type')=='step_finish' else {}
         tokens = part.get("tokens") if isinstance(part, dict) else None
         if isinstance(tokens, dict):
             if isinstance(tokens.get("input"), (int, float)):
                 inputs += int(tokens['input']); found_input = True
             cache = tokens.get('cache')
             if isinstance(cache,dict):
-                reported = [int(cache[key]) for key in ('read','write') if isinstance(cache.get(key),(int,float))]
-                if reported:
-                    cached += sum(reported)
-                    inputs += sum(reported)
-                    found_input = found_cache = True
+                if isinstance(cache.get('read'),(int,float)):
+                    cache_read = (cache_read or 0)+int(cache['read'])
+                    inputs += int(cache['read'])
+                    found_input = True
+                if isinstance(cache.get('write'),(int,float)):
+                    cache_write = (cache_write or 0)+int(cache['write'])
+                    inputs += int(cache['write'])
+                    found_input = True
             if isinstance(tokens.get("output"), (int, float)):
                 outputs += int(tokens['output']); found_output = True
         if isinstance(part.get("cost"), (int, float)):
@@ -97,7 +100,7 @@ def parse_usage_events(lines: list[str], *, include_cache=False) -> dict:
     usage = {'input_tokens':inputs if found_input else None,'output_tokens':outputs if found_output else None,
              'cost_usd':cost if found_cost else None}
     if include_cache:
-        usage['cached_input_tokens'] = cached if found_cache else None
+        usage.update(cached_input_tokens=cache_read,cache_creation_tokens=cache_write)
     return usage
 
 
@@ -259,7 +262,7 @@ class AgentForge:
             ("\n\nRelevant context (concise):\n"+task["context"] if task.get("context") else "")+
             ("\n\nFiles in scope:\n"+"\n".join("- "+p for p in json.loads(task.get("files_json") or "[]")) if task.get("files_json") else "")
         )
-        usage = dict.fromkeys(('input_tokens','output_tokens','cached_input_tokens','cost_usd'))
+        usage = {}
         last_error = None
         max_attempts=1+settings.retries
         for attempt in range(max_attempts):
@@ -280,16 +283,24 @@ class AgentForge:
                 self._processes[task['id']]=process
                 self.store.update_task(task['id'],worker_pid=process.pid)
             try:
+                seen_usage = set()
                 for line in process.stdout:
                     safe_line = redact(line.rstrip())
-                    for metric,value in parse_usage_events([safe_line],include_cache=True).items():
-                        if value is not None:
-                            usage[metric] = (usage[metric] or 0) + value
                     try:
                         event = json.loads(safe_line)
                     except ValueError:
                         event = None
                     category = event.get('type') if isinstance(event,dict) else None
+                    if category=='step_finish':
+                        step = (event.get('part') or {}).get('id')
+                        if not step or step not in seen_usage:
+                            if step:
+                                seen_usage.add(step)
+                            delta = {key:value for key,value in parse_usage_events([safe_line],include_cache=True).items() if value is not None}
+                            for metric,value in delta.items():
+                                usage[metric] = (usage.get(metric) or 0)+value
+                            if delta:
+                                self.store.record_usage(usage,task_id=task['id'],provider=model_id.split('/')[0],model=model_id)
                     level = {'error':'ERROR','warning':'WARNING'}.get(category,'INFO')
                     self.store.log(task['id'],level,safe_line)
                 code=process.wait()
@@ -301,7 +312,7 @@ class AgentForge:
             if code==0:break
             last_error=f"OpenCode exited with code {code}"
             if self._stop.is_set():break
-        self.store.update_task(task['id'],**usage)
+        self.store.record_usage(usage,task_id=task['id'],provider=model_id.split('/')[0],model=model_id,final=True)
         if self._stop.is_set():
             self.store.update_task(task['id'],status='cancelled')
             return

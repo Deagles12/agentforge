@@ -81,7 +81,7 @@ class Dashboard:
             settings.allow_paid = False
             settings.save(self.agent.root / 'settings.json')
 
-    def start_run(self, task, coordinator='codex', options=None):
+    def start_run(self, task, coordinator='codex', options=None, *, max_workers=None):
         with self.control_lock:
             if self.run.snapshot()["state"] in ("starting", "running", "stopping"):
                 raise ValueError("A session is already active.")
@@ -91,6 +91,9 @@ class Dashboard:
                 raise ValueError('Спочатку заверши або зупини чергу повторів.')
             if self.agent.store.dashboard_state(0)[1]:
                 raise ValueError("У робочій папці ще є активні задачі. Перевір журнал.")
+            if max_workers is not None and self.agent.settings.max_workers != max_workers:
+                self.agent.settings.max_workers = max_workers
+                self.agent.settings.save(self.agent.root / 'settings.json')
             self.agent.pause()
             # The browser never supplies a filesystem path.
             self.run.start(str(self.project),task,coordinator,options)
@@ -168,6 +171,22 @@ class Dashboard:
                 return root
         return None
 
+    def claude_account(self):
+        adapter = COORDINATORS['claude']
+        executable = adapter.detect()
+        checks = {'claude_installed':bool(executable),'claude_authenticated':False,'claude_checked_at':time.time()}
+        if executable:
+            try:
+                options = CoordinatorOptions()
+                checks['claude_version'] = adapter.version(executable)
+                authorized, detail = adapter.check_auth(executable,self.project,adapter.environment(os.environ,options),options)
+                checks['claude_authenticated'] = authorized
+                checks['claude_auth_method' if authorized else 'claude_error'] = detail
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                checks['claude_error'] = redact(exc)
+        checks['claude_account_models'] = adapter.account_models(checks.get('claude_version'))
+        return checks
+
     def diagnostics(self):
         checks = self.setup()
         codex = shutil.which('codex.exe') or shutil.which('codex')
@@ -183,20 +202,9 @@ class Dashboard:
                     checks['codex_models'] = COORDINATORS['codex'].discover_models(codex)
                 except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
                     checks['codex_models_error'] = redact(exc)
-        adapter = COORDINATORS['claude']
-        claude = adapter.detect()
         checks['checked_at'] = time.time()
         checks['anthropic_api_configured'] = bool(os.environ.get('ANTHROPIC_API_KEY','').strip())
-        if claude:
-            try:
-                checks['claude_version'] = adapter.version(claude)
-                options = CoordinatorOptions()
-                ok, detail = adapter.check_auth(claude,self.project,adapter.environment(os.environ,options),options)
-                checks['claude_authenticated'] = ok
-                checks['claude_auth_method' if ok else 'claude_error'] = detail
-            except (OSError, subprocess.TimeoutExpired) as exc:
-                checks['claude_authenticated'] = False
-                checks['claude_error'] = redact(exc)
+        checks.update(self.claude_account())
         checks['models'] = []
         try:
             provider_status = probe_openrouter(read_key())
@@ -359,6 +367,8 @@ def handler(dashboard: Dashboard):
                     self.json(200, dashboard.logs(parse_qs(url.query).get("task", [None])[0]))
                 elif url.path == '/api/diagnostics':
                     self.json(200,dashboard.diagnostics())
+                elif url.path == '/api/claude/account':
+                    self.json(200,dashboard.claude_account())
                 elif url.path in {'/api/events','/api/stream','/api/runs','/api/tasks','/api/task','/api/usage','/api/overview','/api/coordinator-usage'}:
                     store = dashboard.agent.store if dashboard.agent else None
                     limit = min(200,max(1,int(value('limit',50))))
@@ -384,13 +394,16 @@ def handler(dashboard: Dashboard):
                         self.json(200,store.coordinator_analytics(run_id))
                     elif url.path == '/api/overview':
                         period = value('period','session')
-                        if period not in {'session','today','week','all'}:
+                        if period not in {'session','today','week','month','all'}:
                             self.json(400,{'error':'Невідомий період'})
                             return
                         run_id = dashboard.run.snapshot()['id'] if period == 'session' else None
                         since = {'today':datetime.now().replace(hour=0,minute=0,second=0,microsecond=0).timestamp(),
-                                 'week':time.time()-7*86400}.get(period)
-                        self.json(200,store.overview(run_id,since,empty=period=='session' and not run_id))
+                                 'week':time.time()-7*86400,'month':time.time()-30*86400}.get(period)
+                        empty = period=='session' and not run_id
+                        data = store.overview(run_id,since,empty=empty)
+                        data['usage_series'] = store.usage_series(run_id,since,empty)
+                        self.json(200,data)
                     else:
                         self.json(200,store.analytics(run_id))
                 elif url.path in STATIC:
@@ -461,7 +474,13 @@ def handler(dashboard: Dashboard):
                         coordinator = data.get('coordinator','codex')
                         if coordinator not in ('codex','claude'):
                             raise ValueError('Невідомий координатор.')
-                        if 'options' in data:
+                        if 'max_workers' in data:
+                            workers = data['max_workers']
+                            if type(workers) is not int or not 1 <= workers <= 5:
+                                raise ValueError('Вибери від 1 до 5 воркерів.')
+                            options = CoordinatorOptions.read(coordinator,data.get('options',{}))
+                            dashboard.start_run(data['task'],coordinator,options,max_workers=workers)
+                        elif 'options' in data:
                             options = CoordinatorOptions.read(coordinator,data['options'])
                             dashboard.start_run(data['task'],coordinator,options)
                         elif coordinator == 'claude':

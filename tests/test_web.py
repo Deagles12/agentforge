@@ -96,6 +96,44 @@ class WebTests(unittest.TestCase):
             self.assertTrue(events and all(event['task_id']==selected for event in events))
             self.assertNotIn(queued,{item['id'] for item in read('/api/tasks?executions=1')})
 
+    def test_overview_returns_worker_usage_while_task_is_running(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store(Path(folder)/'state.sqlite3')
+            self.dashboard.agent = Mock(store=store)
+            run_id = store.begin_run('Live metrics')
+            self.dashboard.run.id = run_id
+            task = store.add_task('Worker','Fixture',run_id=run_id)
+            store.update_task(task,status='running',model='openrouter/fixture:free')
+            store.record_usage({'input_tokens':9},task_id=task,provider='openrouter',model='openrouter/fixture:free')
+            data = json.loads(self.request('GET','/api/overview')[1])
+            self.assertEqual(data['totals']['input_tokens'],9)
+            self.assertEqual(data['usage_series'][0]['task_id'],task)
+            self.assertIsNone(data['totals']['output_tokens'])
+            events = json.loads(self.request('GET','/api/events?task='+task)[1])
+            self.assertTrue(any(event['type']=='usage.snapshot' for event in events))
+
+    def test_open_sse_receives_new_usage_and_reconnect_does_not_replay_it(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store(Path(folder)/'state.sqlite3')
+            self.dashboard.agent = Mock(store=store)
+            run_id = store.begin_run('Live run','claude')
+            cursor = store.event_cursor()
+            client = HTTPConnection('127.0.0.1',self.server.server_port,timeout=3)
+            try:
+                client.request('GET',f'/api/stream?after={cursor}')
+                stream = client.getresponse()
+                self.assertEqual(stream.status,200)
+                for _ in range(3):
+                    stream.fp.readline()
+                store.record_usage({'input_tokens':7},run_id=run_id,provider='claude')
+                self.assertEqual(stream.fp.readline(),f'id: {cursor+1}\n'.encode())
+                event = json.loads(stream.fp.readline()[6:])
+                self.assertEqual(event['type'],'usage.snapshot')
+                store.record_usage({'input_tokens':7},run_id=run_id,provider='claude')
+                self.assertEqual(json.loads(self.request('GET',f'/api/events?after={event["id"]}')[1]),[])
+            finally:
+                client.close()
+
     def test_foreign_host_origin_and_missing_header_are_rejected(self):
         self.dashboard.control = Mock()
         self.assertEqual(self.request("GET", "/api/status", Host="other.example")[0], 403)

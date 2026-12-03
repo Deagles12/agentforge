@@ -45,9 +45,14 @@ class Run:
         self.started_at = None
         self.ended_at = None
         self.usage = None
+        self.usage_parts = {}
+        self.stream_messages = {}
+        self.subscription_limits = None
         self.store = store
         self.id = None
         self.result = None
+        self.reply = None
+        self.error = None
         self.prompt = None
         self.thread = None
         self.coordinator = 'codex'
@@ -61,7 +66,8 @@ class Run:
             return {"id": self.id, "prompt": self.prompt, "state": self.state, "log": list(self.lines), "started_at": self.started_at,
                     'coordinator':self.coordinator,'model':self.model,'requested_model':self.options.model or None,
                     'auth_method':self.auth_method,'mcp_state':self.mcp_state,
-                    "ended_at": self.ended_at, "usage": self.usage}
+                    "ended_at": self.ended_at, "usage": self.usage,'subscription_limits':self.subscription_limits,
+                    'reply':self.reply,'error':self.error}
 
     def note(self, line, source=None, level='info', kind=None):
         source = source or self.coordinator
@@ -69,8 +75,27 @@ class Run:
         safe = redact(line)[:1500]
         with self.lock:
             self.lines.append(safe)
+            if level=='error':
+                self.error = safe
             if self.store and self.id:
                 self.store.emit(source,kind,safe,run_id=self.id,level=level)
+
+    def response(self,text):
+        safe = redact(text)[:8000]
+        with self.lock:
+            self.reply = safe
+        if safe:
+            self.note(safe)
+
+    def record_usage(self, totals, *, final=False):
+        if not totals:
+            return
+        with self.lock:
+            if totals==self.usage and not final:
+                return
+            self.usage = totals
+            if self.store and self.id:
+                self.store.record_usage(totals,run_id=self.id,provider=self.coordinator,model=self.model,final=final)
 
     def start(self, path, task, coordinator='codex', options=None):
         root = validate_workspace(Path(path))
@@ -93,7 +118,7 @@ class Run:
         with self.lock:
             if self.state in ("starting", "running", "stopping"):
                 raise ValueError('Сесія координатора вже активна.')
-            self.id = self.store.begin_run(task,coordinator,requested_model=options.model or None) if self.store else None
+            self.id = self.store.begin_run(task,coordinator,requested_model=options.model or None,effort=options.effort or None) if self.store else None
             self.coordinator = coordinator
             self.options = options
             self.model = self.auth_method = self.mcp_state = None
@@ -102,7 +127,11 @@ class Run:
             self.started_at = time.time()
             self.ended_at = None
             self.usage = None
+            self.usage_parts.clear()
+            self.stream_messages.clear()
+            self.subscription_limits = None
             self.result = None
+            self.reply = self.error = None
             self.lines.clear()
             self.lines.append(f'Перевірка авторизації {name}…')
             self.cancel.clear()
@@ -117,6 +146,7 @@ class Run:
         adapter = COORDINATORS[self.coordinator]
         name = adapter.name
         try:
+            self.note(f'Перевірка авторизації {name}…','system',kind='run.authorization')
             env = adapter.environment(os.environ,self.options)
             env["AGENTFORGE_PROJECT"] = str(root)
             env["AGENTFORGE_OPENROUTER_ONLY"] = "1"
@@ -164,7 +194,7 @@ class Run:
             code = proc.wait()
             proc.stdout.close()
             outcome = 'completed' if code == 0 and (adapter.id=='codex' or result_status is True) else 'failed'
-            self.note(f'{name} exit: {code}')
+            self.note(f'{name} exit: {code}',level='error' if outcome=='failed' and not self.cancel.is_set() and not self.error else 'info')
         except Exception as exc:
             self.note(name + ': ' + redact(exc),level='error')
         finally:

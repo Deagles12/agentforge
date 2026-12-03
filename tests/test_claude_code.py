@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from agentforge.claude_code import auth_status
+from agentforge.claude_code import auth_status, consume
 from agentforge.db import Store
 from agentforge.runner import Run
 from agentforge.coordinators import ClaudeAdapter, CoordinatorOptions
@@ -89,3 +89,54 @@ class ClaudeCodeTests(unittest.TestCase):
         explicit = adapter.environment(env,paid)
         self.assertEqual(explicit['ANTHROPIC_API_KEY'],'fixture-secret')
         self.assertEqual(explicit['ANTHROPIC_BASE_URL'],'https://api.anthropic.com')
+
+    def test_cli_alias_and_effort_are_passed_as_arguments(self):
+        adapter = ClaudeAdapter()
+        with tempfile.TemporaryDirectory() as folder:
+            config = Path(folder)/'mcp.json'
+            options = CoordinatorOptions.read('claude',{'model':'opusplan[1m]','effort':'medium'})
+            command = adapter.launch_command('claude',Path(folder),config,{},options)
+            self.assertEqual(command[command.index('--model')+1],'opusplan[1m]')
+            self.assertEqual(command[command.index('--effort')+1],'medium')
+            self.assertIn('--include-partial-messages',command)
+        models = adapter.account_models('2.1.321 (Claude Code)')
+        self.assertIn('fable',[model['id'] for model in models])
+        self.assertTrue(all(model['availability']=='unverified' for model in models))
+        with self.assertRaises(ValueError):
+            CoordinatorOptions.read('claude',{'model':'fable'})
+
+    def test_model_catalog_follows_pagination(self):
+        pages = [
+            {'data':[{'id':'claude-1','display_name':'First'}],'has_more':True,'last_id':'claude-1'},
+            {'data':[{'id':'claude-2','capabilities':{'effort':{'high':{'supported':True}}}}],'has_more':False},
+        ]
+        with patch('agentforge.coordinators.http.client.HTTPSConnection') as connect:
+            conn = connect.return_value
+            conn.getresponse.side_effect = [SimpleNamespace(status=200,read=lambda page=page:json.dumps(page)) for page in pages]
+            models = ClaudeAdapter().discover_models('fixture')
+            self.assertIn('after_id=claude-1',conn.request.call_args.args[1])
+        self.assertEqual([model['id'] for model in models],['claude-1','claude-2'])
+        self.assertEqual(models[1]['effort'],['high'])
+
+    def test_streaming_deltas_and_final_usage_are_not_counted_twice(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store(Path(folder)/'state.sqlite3')
+            run = Run(store)
+            run.coordinator = 'claude'
+            run.id = store.begin_run('Stream','claude',requested_model='sonnet',effort='low')
+            calls = {}
+            consume(run,{'type':'stream_event','event':{'type':'message_start','message':{
+                'id':'m1','model':'claude-sonnet-fixture','usage':{'input_tokens':10,'cache_read_input_tokens':4}
+            }}},calls)
+            delta = {'type':'stream_event','event':{'type':'message_delta','usage':{'output_tokens':2}}}
+            consume(run,delta,calls)
+            consume(run,delta,calls)
+            self.assertEqual(store.runs()[0]['usage']['output_tokens'],2)
+            consume(run,{'type':'assistant','message':{'id':'m1','usage':{'input_tokens':10,'output_tokens':3}}},calls)
+            consume(run,{'type':'result','subtype':'success','usage':{'input_tokens':10,'output_tokens':3,
+                         'cache_read_input_tokens':4}},calls)
+            points = Store(store.path).usage_series(run_id=run.id)
+            self.assertEqual(sum(row.get('input_tokens',0) for row in points),10)
+            self.assertEqual(sum(row.get('output_tokens',0) for row in points),3)
+            self.assertEqual(sum(row.get('cached_input_tokens',0) for row in points),4)
+            self.assertEqual(len([row for row in store.events(run_id=run.id) if row['type']=='usage.snapshot']),4)
