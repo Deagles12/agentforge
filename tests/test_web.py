@@ -315,6 +315,33 @@ class WebTests(unittest.TestCase):
             self.assertEqual(self.request("POST", "/api/run", payload, Origin=origin, **headers)[0], 200)
             start.assert_called_once_with("Example")
 
+    def test_dashboard_run_uses_persisted_coordinator_and_worker_slots(self):
+        headers = {'X-AgentForge':'dashboard','Content-Type':'application/json',
+                   'Origin':f'http://127.0.0.1:{self.server.server_port}'}
+        with tempfile.TemporaryDirectory() as directory:
+            root = prepare_workspace(Path(directory))
+            self.dashboard.project = root
+            self.dashboard.agent = Dashboard(root).agent
+            model = 'openrouter/example/worker:free'
+            configuration = dict(max_workers=2,retries=1,allowed_models=[],coordinator='claude',
+                                 worker_models=[model,model],
+                                 coordinator_options=dict(model='sonnet',effort='high',auth='api'))
+            code, _ = self.request('POST','/api/settings',json.dumps(configuration),**headers)
+            self.assertEqual(code,200)
+            with patch.object(self.dashboard.run,'start') as runner:
+                launch = dict(task='Example',configured=True,coordinator='codex',max_workers=5)
+                code, _ = self.request('POST','/api/run',json.dumps(launch),**headers)
+                self.assertEqual(code,400)
+                runner.assert_not_called()
+                launch['api_approved'] = True
+                code, body = self.request('POST','/api/run',json.dumps(launch),**headers)
+                self.assertEqual(code,200,body)
+                _, task, provider, options = runner.call_args.args
+                self.assertEqual((task,provider,options.model,options.effort,options.auth),
+                                 ('Example','claude','sonnet','high','api'))
+                self.assertEqual(self.dashboard.agent.settings.max_workers,2)
+                self.assertEqual(self.dashboard.agent.settings.worker_models,(model,model))
+
     def test_run_accepts_claude_and_rejects_unknown_coordinators(self):
         headers = {'X-AgentForge':'dashboard','Content-Type':'application/json',
                    'Origin':f'http://127.0.0.1:{self.server.server_port}'}

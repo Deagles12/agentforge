@@ -63,6 +63,7 @@ class Dashboard:
                 'max_workers':settings.max_workers if settings else None,'retries':settings.retries if settings else None,
                 'allowed_models':settings.allowed_models if settings else (),
                 'coordinator':settings.coordinator if settings else 'codex',
+                'coordinator_options':settings.coordinator_options if settings else None,
                 'openrouter_model':settings.openrouter_model if settings else '',
                 'worker_models':settings.worker_models if settings else (),
                 'worker_fallbacks':settings.worker_fallbacks if settings else (),
@@ -113,6 +114,14 @@ class Dashboard:
                                       or not openrouter_model.endswith(':free'))
             ) or (coordinator == 'openrouter' and not openrouter_model):
                 raise ValueError('Оберіть координатора й безкоштовну модель OpenRouter.')
+            coordinator_options = data.get('coordinator_options',settings.coordinator_options)
+            if coordinator == 'openrouter':
+                coordinator_options = None
+            elif coordinator_options is not None:
+                if not isinstance(coordinator_options,dict):
+                    raise ValueError('Некоректні параметри координатора.')
+                options = CoordinatorOptions.read(coordinator,{**coordinator_options,'api_approved':True})
+                coordinator_options = dict(model=options.model,effort=options.effort,auth=options.auth)
             consent = data.get('openrouter_consent',settings.openrouter_consent)
             mode = data.get('access_mode',settings.access_mode)
             native_mode = data.get('native_mode',settings.native_mode)
@@ -127,16 +136,26 @@ class Dashboard:
                                allow_paid=False,openrouter_consent=consent,access_mode=mode,
                                access_directories=tuple(directories),native_mode=native_mode,worker_models=tuple(slots),
                                worker_fallbacks=tuple(fallbacks),coordinator=coordinator,openrouter_model=openrouter_model,
-                               worker_names=tuple(names),worker_roles=tuple(roles))
+                               worker_names=tuple(names),worker_roles=tuple(roles),coordinator_options=coordinator_options)
             settings.save(self.agent.root / 'settings.json')
             self.agent.settings = settings
 
-    def start_run(self, task, coordinator='codex', options=None, *, max_workers=None):
+    def start_run(self, task, coordinator='codex', options=None, *, max_workers=None, configured=False, api_approved=False):
         with self.control_lock:
             if self.run.snapshot()["state"] in ("starting", "running", "stopping"):
                 raise ValueError("A session is already active.")
             if not self.agent:
                 raise ValueError(self.workspace_error or "Робоча папка недоступна.")
+            if configured:
+                settings = self.agent.settings
+                coordinator = settings.coordinator
+                if coordinator == 'openrouter':
+                    raise ValueError('Для OpenRouter відкрий чат OpenCode командою python -m agentforge.cli openrouter-chat.')
+                if not settings.openrouter_consent:
+                    raise ValueError('Дозволь безкоштовних воркерів OpenRouter у налаштуваннях.')
+                options = CoordinatorOptions.read(coordinator,{
+                    **(settings.coordinator_options or {}),'api_approved':api_approved,
+                })
             if self.agent._thread and self.agent._thread.is_alive():
                 raise ValueError('Спочатку заверши або зупини чергу повторів.')
             if self.agent.store.dashboard_state(0)[1]:
@@ -562,6 +581,10 @@ def handler(dashboard: Dashboard):
                         approved = dashboard.agent is not None and dashboard.agent.settings.openrouter_consent is True
                         if not approved and data.get('approved') is not True:
                             raise ValueError('Дозволь безкоштовних воркерів OpenRouter у налаштуваннях.')
+                        if data.get('configured') is True:
+                            dashboard.start_run(data['task'],configured=True,api_approved=data.get('api_approved') is True)
+                            self.json(200,{'ok':True})
+                            return
                         coordinator = data.get('coordinator','codex')
                         if coordinator not in ('codex','claude'):
                             raise ValueError('Невідомий координатор.')

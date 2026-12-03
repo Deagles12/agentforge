@@ -21,6 +21,7 @@ class Settings:
     access_directories: tuple[str, ...] = ()
     native_mode: str = 'auto'
     coordinator: str = "codex"
+    coordinator_options: dict | None = None
     openrouter_model: str = ""
     worker_models: tuple[str, ...] = ()
     worker_fallbacks: tuple[str, ...] = ()

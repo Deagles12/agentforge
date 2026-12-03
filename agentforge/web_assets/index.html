@@ -60,6 +60,7 @@
     </div></div>
     <div id="worker-model-slots"></div>
     <small id="catalog-status" role="status"></small>
+    <label id="anthropic-consent" hidden><input id="anthropic-approved" type="checkbox"> <span id="anthropic-consent-text"></span></label>
     <p id="swarm-feedback" role="status" hidden></p>
     <details>
       <summary>Режим і профілі</summary>
@@ -73,18 +74,9 @@
   </section>
   <p id="notice" role="status" hidden></p>
   <form id="compose" class="panel compose-body">
-    <div class="heading"><h1>Нове завдання</h1><small id="run-workspace"></small></div>
-    <textarea id="prompt" rows="4" maxlength="24000" aria-label="Опиши завдання" aria-describedby="run-hint run-feedback" placeholder="Напиши, що потрібно зробити…"></textarea>
-    <div class="row compose-options">
-    <label>Координатор <select id="coordinator"><option value="codex">Codex</option><option value="claude">Claude Code</option></select></label>
-    <label>Модель <select id="run-model"></select></label>
-    <input id="run-model-custom" aria-label="Ідентифікатор моделі для сесії" maxlength="100" hidden>
-    <label>Effort <select id="run-effort"><option value="">Стандартний</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option><option>max</option></select></label>
-    <label>Воркери <select id="run-workers"><option>1</option><option>2</option><option selected>3</option><option>4</option><option>5</option></select></label>
-    </div>
-    <small id="run-worker-models"></small>
-    <label id="anthropic-consent" hidden><input id="anthropic-approved" type="checkbox"> <span id="anthropic-consent-text"></span></label>
-    <div class="heading"><small id="run-hint"></small><div class="row"><button id="stop" type="button" disabled>Зупинити</button><button id="start" class="primary" type="submit"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m10 8 6 4-6 4z"/></svg>Виконати</button></div></div>
+    <h2>Нове завдання</h2>
+    <textarea id="prompt" rows="3" maxlength="24000" aria-label="Опиши завдання" aria-describedby="run-feedback" placeholder="Напиши, що потрібно зробити…"></textarea>
+    <div class="row compose-actions"><button id="stop" type="button" disabled>Зупинити</button><button id="start" class="primary" type="submit" aria-keyshortcuts="Control+Enter"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m10 8 6 4-6 4z"/></svg>Виконати</button></div>
     <p id="run-feedback" role="status" aria-live="polite" hidden></p>
     <div id="live-reply" hidden><h2>Відповідь координатора</h2><pre id="run-reply"></pre></div>
   </form>

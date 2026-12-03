@@ -27,7 +27,7 @@ const modelScope = coordinator => coordinator === 'claude' ? $('claude-auth').va
 function modelKey(scope) { return 'agentforge.model.'+scope; }
 function modelValue(coordinator) { return storage.get(modelKey(modelScope(coordinator))) || ''; }
 function renderModelFields() {
-  for (const [id,coordinator] of [['codex-model','codex'],['claude-model','claude'],['run-model',$('coordinator').value]]) {
+  for (const [id,coordinator] of [['codex-model','codex'],['claude-model','claude']]) {
     const scope = modelScope(coordinator);
     const model = modelValue(coordinator);
     const known = catalogs[scope].some(option=>option.id===model);
@@ -50,14 +50,13 @@ function renderModelFields() {
     option.disabled = Boolean(option.value && Array.isArray(match?.effort) && !match.effort.includes(option.value));
   }
   if ($('claude-effort').selectedOptions[0]?.disabled) $('claude-effort').value='';
-  const effort = $($('coordinator').value+'-effort');
-  $('run-effort').replaceChildren(...[...effort.options].map(option=>Object.assign(new Option(option.text,option.value),{disabled:option.disabled})));
-  $('run-effort').value = effort.value;
+
 }
 function selectModel(coordinator,value,custom=false) {
   const scope = modelScope(coordinator);
   if (custom) customMode.add(scope); else customMode.delete(scope);
   storage.set(modelKey(scope),value);
+  workerSelectionDirty = true;
   $('anthropic-approved').checked = false;
   renderModelFields();
   controls();
@@ -98,14 +97,16 @@ async function loadModelCatalog(refresh=false) {
   return apiCatalogRequest;
 }
 function coordinatorOptions(coordinator) {
+  if (coordinator==='openrouter') return {model:openrouterModel,effort:'',auth:'account',api_approved:false};
   return {model:modelValue(coordinator),effort:$(coordinator+'-effort').selectedOptions[0]?.disabled?'':$(coordinator+'-effort').value,
     auth:coordinator==='claude'?$('claude-auth').value:'account',api_approved:$('anthropic-approved').checked};
 }
 function startBlocker() {
-  const coordinator = $('coordinator').value;
+  const coordinator = $('default-coordinator').value;
   const options = coordinatorOptions(coordinator);
   if (!connected || !setup) return 'Сервер AgentForge ще недоступний. Перевір запущене вікно сервера.';
   if (!setup.workspace_ready) return setup.workspace_error || 'Робоча папка недоступна.';
+  if (coordinator==='openrouter') return 'Для OpenRouter відкрий чат OpenCode командою з конфігурації.';
   if (!setup[coordinator+'_installed']) return 'CLI '+coordinatorName(coordinator)+' не знайдено в PATH.';
   if (!setup.opencode_installed) return 'OpenCode CLI не знайдено в PATH.';
   if (!setup.key_saved) return 'Збережи ключ OpenRouter у налаштуваннях.';
@@ -125,22 +126,19 @@ function feedback(message='',tone='unknown') {
   $('run-feedback').dataset.tone = tone;
 }
 function controls() {
-  const coordinator = $('coordinator').value;
+  const coordinator = $('default-coordinator').value;
   const options = coordinatorOptions(coordinator);
   const apiMode = options.auth==='api';
   $('anthropic-consent').hidden = !requiresBilling(coordinator,options);
   $('anthropic-consent-text').textContent = apiMode?'Дозволяю платні запити Anthropic API для цієї сесії.':'Дозволяю можливе використання платних кредитів Claude для Fable.';
-  for (const id of ['coordinator','default-coordinator','claude-auth','claude-model','codex-model','claude-effort','codex-effort',
-                    'run-model','run-model-custom','claude-model-custom','codex-model-custom','run-effort','run-workers']) {
+  for (const id of ['default-coordinator','claude-auth','claude-model','codex-model','claude-effort','codex-effort',
+                    'claude-model-custom','codex-model-custom','openrouter-model']) {
     $(id).disabled = pending || active();
   }
   $('start').disabled = pending || active();
   $('stop').disabled = pending || !connected || !(active() || status?.local_scheduler) || status.run.state === 'stopping';
   $('pause').disabled = pending || !connected || !(active() || status?.local_scheduler);
   $('pause').textContent = status?.queue === 'paused' ? 'Відновити чергу' : 'Пауза черги';
-  const blocker = startBlocker();
-  $('run-hint').textContent = active()?'Сесія активна':blocker || 'Готово до запуску · Ctrl+Enter';
-  $('run-hint').dataset.tone = active()?'warn':blocker?'unknown':'good';
 }
 function renderRunStatus() {
   const run = status.run;
@@ -290,7 +288,7 @@ function components() {
   const observed = value => value == null ? '—' : value ? '✓' : '×';
   $('components').textContent = [
     'MCP '+observed(setup?.mcp_connected), 'OpenRouter '+observed(setup?.key_saved),
-    coordinatorName($('coordinator').value)+' '+observed(setup?.[$('coordinator').value+'_authenticated']),'Git '+observed(setup?.git_verified),
+    coordinatorName($('default-coordinator').value)+' '+observed(setup?.[$('default-coordinator').value+'_authenticated']),'Git '+observed(setup?.git_verified),
   ].join(' · ');
 }
 async function loadSetup(withDiagnostics = false) {
@@ -299,9 +297,6 @@ async function loadSetup(withDiagnostics = false) {
   setOverviewHealth(setup);
   $('workspace').title = setup.project;
   $('workspace').textContent = setup.project;
-  $('run-workspace').textContent = setup.project;
-  $('run-workspace').title = setup.project;
-  if (!storage.get('agentforge.run-workers') && setup.max_workers) $('run-workers').value = String(setup.max_workers);
   $('health').replaceChildren();
   const checks = [
     ['Робоча папка',setup.workspace_ready,setup.workspace_error],
@@ -340,8 +335,16 @@ async function loadSetup(withDiagnostics = false) {
   if (!workerSelectionDirty) {
     workerCount = setup.max_workers ?? 3;
     $('native-mode').value = setup.native_mode || 'auto';
-    $('default-coordinator').value = setup.coordinator || $('coordinator').value;
+    $('default-coordinator').value = setup.coordinator || $('default-coordinator').value;
     openrouterModel = setup.openrouter_model || '';
+    const provider = $('default-coordinator').value;
+    const saved = setup.coordinator_options;
+    if (saved && provider!=='openrouter') {
+      if (provider==='claude') $('claude-auth').value = saved.auth;
+      storage.set(modelKey(modelScope(provider)),saved.model);
+      $(provider+'-effort').value = saved.effort;
+      renderModelFields();
+    }
     workerModels = [...(setup.worker_models || [])];
     workerFallbacks = [...(setup.worker_fallbacks || [])];
     workerNames = [...(setup.worker_names || [])];
@@ -350,7 +353,6 @@ async function loadSetup(withDiagnostics = false) {
   showCoordinatorSettings();
   renderWorkerCatalog();
   renderProfiles();
-  $('run-worker-models').textContent = chosenWorkers().length ? chosenWorkers().join(' · ') : 'Автоматичний вибір безкоштовних воркерів';
   $('open-workspace').disabled = !setup.workspace_ready;
   components();
   controls();
@@ -364,8 +366,7 @@ function sessionOperation(fn) {
     finally { pending = false; controls(); }
   });
 }
-$('coordinator').value = storage.get('agentforge.coordinator') === 'claude' ? 'claude' : 'codex';
-$('default-coordinator').value = $('coordinator').value;
+$('default-coordinator').value = storage.get('agentforge.coordinator') === 'claude' ? 'claude' : 'codex';
 function showCoordinatorSettings() {
   const provider = $('default-coordinator').value;
   for (const name of ['codex','claude','openrouter']) $(name+'-settings').hidden = name!==provider;
@@ -373,34 +374,28 @@ function showCoordinatorSettings() {
 $('default-coordinator').onchange = () => {
   workerSelectionDirty = true;
   showCoordinatorSettings();
+  $('anthropic-approved').checked = false;
+  controls();
   if ($('default-coordinator').value==='claude') action(()=>loadModelCatalog())();
   if ($('default-coordinator').value==='openrouter') action(()=>loadWorkerCatalog())();
 };
 $('native-mode').onchange = () => { workerSelectionDirty = true; };
-$('coordinator').onchange = () => {
-  storage.set('agentforge.coordinator',$('coordinator').value);
-  $('anthropic-approved').checked = false;
-  setOverviewHealth(setup);
-  if (status) renderOverviewStatus(status,overviewActions);
-  renderModelFields();
-  components();
-  controls();
-};
 for (const id of ['codex-effort','claude-effort','claude-auth']) {
   const control = $(id);
   const saved = storage.get('agentforge.'+id);
   if (saved != null) control.value = saved;
   control.onchange = () => {
     storage.set('agentforge.'+id,control.value);
+    workerSelectionDirty = true;
     $('anthropic-approved').checked = false;
     renderModelFields();
     if (id==='claude-auth') action(()=>loadModelCatalog())();
     controls();
   };
 }
-for (const [id,type] of [['codex-model','codex'],['claude-model','claude'],['run-model',null]]) {
+for (const [id,type] of [['codex-model','codex'],['claude-model','claude']]) {
   $(id).onchange = () => {
-    const coordinator = type || $('coordinator').value;
+    const coordinator = type || $('default-coordinator').value;
     if ($(id).value === '__custom') {
       selectModel(coordinator,modelValue(coordinator),true);
       $(id+'-custom').focus();
@@ -413,7 +408,7 @@ for (const [id,type] of [['codex-model','codex'],['claude-model','claude'],['run
       renderModelFields();
       return;
     }
-    selectModel(type || $('coordinator').value,value,true);
+    selectModel(type || $('default-coordinator').value,value,true);
   };
 }
 $('claude-model-list').onclick = action(()=>loadModelCatalog(true));
@@ -426,13 +421,6 @@ renderModelFields();
 setInterval(() => {
   if (page==='overview' && $('claude-auth').value==='account' && !setup?.claude_authenticated) loadModelCatalog(true).catch(()=>{});
 },20000);
-$('run-workers').value = storage.get('agentforge.run-workers') || '3';
-$('run-workers').onchange = () => storage.set('agentforge.run-workers',$('run-workers').value);
-$('run-effort').onchange = () => {
-  const setting = $($('coordinator').value+'-effort');
-  setting.value = $('run-effort').value;
-  setting.onchange();
-};
 $('compose').onsubmit = async event => {
   event.preventDefault();
   if (pending || active()) return;
@@ -443,9 +431,9 @@ $('compose').onsubmit = async event => {
   $('live-reply').hidden = true;
   controls();
   try {
-    const coordinator = $('coordinator').value;
-    await api('run',{task:$('prompt').value,coordinator,
-      options:coordinatorOptions(coordinator),max_workers:Number($('run-workers').value)});
+    await applySwarm();
+    workerSelectionDirty = false;
+    await api('run',{task:$('prompt').value,configured:true,api_approved:$('anthropic-approved').checked});
     $('anthropic-approved').checked = false;
     feedback('Завдання прийнято. Очікується запуск координатора…','warn');
     await refresh();
@@ -662,8 +650,10 @@ function saveConfiguration(button, update) {
     if (!setup?.workspace_ready) throw Error('Робоча папка ще недоступна.');
     button.disabled = true;
     try {
+      const changes = update();
       await api('settings',{max_workers:setup.max_workers,retries:setup.retries,
-        allowed_models:setup.allowed_models || [],...update()});
+        allowed_models:setup.allowed_models || [],...changes});
+      Object.assign(setup,changes);
     } finally {
       button.disabled = false;
     }
@@ -672,6 +662,7 @@ function saveConfiguration(button, update) {
 const applySwarm = saveConfiguration($('save-settings'),()=>({
   max_workers:workerCount,native_mode:$('native-mode').value,
   coordinator:$('default-coordinator').value,openrouter_model:openrouterModel,
+  coordinator_options:coordinatorOptions($('default-coordinator').value),
   worker_models:activeSlots(workerModels),worker_fallbacks:activeSlots(workerFallbacks),
   worker_names:activeSlots(workerNames),worker_roles:activeSlots(workerRoles),
 }));
@@ -684,10 +675,6 @@ $('save-settings').onclick = async () => {
     await applySwarm();
     workerSelectionDirty = false;
     await loadSetup();
-    if ($('default-coordinator').value!=='openrouter') {
-      $('coordinator').value = $('default-coordinator').value;
-      $('coordinator').onchange();
-    }
     message.dataset.tone = 'good';
     message.textContent = 'Конфігурацію застосовано.';
   } catch (error) {
