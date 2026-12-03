@@ -15,6 +15,10 @@ from .runtime import project_settings, service
 from .workspace import default_path
 
 
+NATIVE_RUN_PROMPT = 'Native MCP session'
+REVIEWABLE_STATES = ('completed', 'validation_failed')
+
+
 def token_file():
     return default_path()/'.agentforge'/'native.token'
 
@@ -40,7 +44,7 @@ class NativeGateway:
                     raise ValueError('Too many native sessions.')
                 agent = service(root)
                 agent.openrouter_only = True
-                agent.run_id = agent.store.begin_run('Native MCP session',client)
+                agent.run_id = agent.store.begin_run(NATIVE_RUN_PROMPT,client)
                 agent.store.update_run(agent.run_id,'running')
                 self.sessions[session] = agent
                 return {'project':str(root),'run_id':agent.run_id}
@@ -79,6 +83,8 @@ class NativeGateway:
         if name == 'agentforge_status':
             return {'project':str(agent.workspace),'run_id':agent.run_id,
                     'tasks':agent.store.tasks(50,run_id=agent.run_id)}
+        if name == 'agentforge_review_queue':
+            return {'tasks':agent.store.pending_native_reviews(NATIVE_RUN_PROMPT, REVIEWABLE_STATES)}
         if name == 'agentforge_start':
             agent.start()
             return {'queue':'running'}
@@ -90,10 +96,15 @@ class NativeGateway:
             return {'queue':'stopped'}
         task = agent.store.task(args['task_id'])
         if task['run_id'] != agent.run_id:
-            raise ValueError('Task does not belong to this session.')
+            run = agent.store.run_detail(task['run_id'])
+            if (not run or run['prompt'] != NATIVE_RUN_PROMPT or run['ended_at'] is None
+                    or task['status'] not in REVIEWABLE_STATES):
+                raise ValueError('Task must belong to this session or be ready for review in a closed native session of this project.')
         if name == 'agentforge_logs':
             return {'logs':agent.store.logs(task['id'],limit=80)}
         if name == 'agentforge_review':
+            if task['status'] not in REVIEWABLE_STATES:
+                raise ValueError('Wait for the worker and validation to finish before recording review.')
             agent.store.record_review(task['id'],accepted=args['accepted'],rework=args['rework'])
             return {'reviewed':True}
         if name == 'agentforge_integrated':

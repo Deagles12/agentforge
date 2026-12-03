@@ -59,8 +59,14 @@ def main():
         from .mcp_server import TOOLS,main as mcp_main
         from .native import Bridge
         bridge = Bridge(args.coordinator,args.port)
-        tools = TOOLS + [{'name':'agentforge_result','description':'Read this session’s worktree diff, changed paths and validation result.',
-                          'inputSchema':{'type':'object','properties':{'task_id':{'type':'string'}},'required':['task_id']}}]
+        tools = TOOLS + [
+            {'name':'agentforge_result',
+             'description':'Read a worker diff, changed paths and validation in this session or a closed native session of this project.',
+             'inputSchema':{'type':'object','properties':{'task_id':{'type':'string'}},'required':['task_id']}},
+            {'name':'agentforge_review_queue',
+             'description':'List up to 50 results awaiting review from closed native sessions of the bound project.',
+             'inputSchema':{'type':'object','properties':{}}},
+        ]
         try:
             mcp_main(bridge,tools)
         finally:

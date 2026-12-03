@@ -235,6 +235,15 @@ class Store:
                               (run_id,run_id,model,model,int(executions),query.casefold(),query,query,*status_args,limit,offset))
             return [dict(row) for row in rows]
 
+    def pending_native_reviews(self, run_prompt, reviewable_states):
+        with self.connect() as db:
+            rows = db.execute('''SELECT t.id,t.run_id,t.title,t.model,t.status,t.validation_status,t.ended_at
+                FROM tasks t JOIN runs r ON r.id=t.run_id
+                WHERE r.prompt=? AND r.ended_at IS NOT NULL
+                    AND t.status IN (?,?) AND t.reviewed=0
+                ORDER BY t.ended_at DESC,t.id LIMIT 50''', (run_prompt, *reviewable_states))
+            return [dict(row) for row in rows]
+
     def task(self, task_id):
         if not isinstance(task_id,str):
             raise ValueError('Unknown task id')

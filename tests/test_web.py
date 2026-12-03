@@ -34,6 +34,48 @@ class WebTests(unittest.TestCase):
         status,raw = self.request('POST','/api/native',payload,**headers)
         self.assertEqual(status,400)
         self.assertIn('agentforge_set_project',json.loads(raw)['error'])
+    def test_native_review_can_resume_in_a_new_chat_in_the_same_project(self):
+        gateway = self.dashboard.native
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            stores = {root / name: Store(root / (name + '.sqlite')) for name in ('first', 'other')}
+            self.dashboard.agent = Mock()
+            with patch('agentforge.native.validate_workspace', side_effect=lambda path: path), patch(
+                'agentforge.native.service', side_effect=lambda path: Mock(
+                    workspace=path, store=stores[path], _thread=None, worktrees=path / 'worktrees'
+                )
+            ), patch('agentforge.native.project_settings'):
+                first, followup, other = ('a'*32, 'b'*32, 'c'*32)
+                def bind(session, project):
+                    return gateway.call(session, 'codex', 'agentforge_set_project',
+                                        {'path': str(root / project)})['run_id']
+
+                run_id = bind(first, 'first')
+                bind(followup, 'first')
+                bind(other, 'other')
+                store = stores[root / 'first']
+                task_id = store.add_task('Worker result', 'Change a file', run_id=run_id)
+                task = {'task_id': task_id}
+                review = {**task, 'accepted': True, 'rework': False}
+                with self.assertRaises(ValueError):
+                    gateway.call(first, 'codex', 'agentforge_review', review)
+                store.update_task(task_id, status='completed', model='test-model')
+                with self.assertRaises(ValueError):
+                    gateway.call(followup, 'codex', 'agentforge_review', review)
+                gateway.close(first)
+
+                history = gateway.call(followup, 'codex', 'agentforge_review_queue', {})
+                self.assertEqual([row['id'] for row in history['tasks']], [task_id])
+                result = gateway.call(followup, 'codex', 'agentforge_result', task)
+                self.assertEqual(result['task']['run_id'], run_id)
+                with self.assertRaises(ValueError):
+                    gateway.call(other, 'codex', 'agentforge_review', review)
+                gateway.call(followup, 'codex', 'agentforge_review', review)
+                gateway.call(followup, 'codex', 'agentforge_integrated', task)
+                self.assertEqual(store.model_stats()['test-model']['accepted'], 1)
+                self.assertIsNotNone(store.task(task_id)['integrated_at'])
+                self.assertEqual(gateway.call(followup, 'codex', 'agentforge_review_queue', {})['tasks'], [])
+
     def test_saved_openrouter_consent_allows_launch_without_checkbox(self):
         self.dashboard.agent = Mock()
         self.dashboard.agent.settings.openrouter_consent = True
