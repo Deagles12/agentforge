@@ -24,8 +24,55 @@
   <button data-page="settings"><span data-icon="settings" aria-hidden="true"></span><span>Налаштування</span></button>
 </nav>
 <main id="main">
+  <section id="swarm-config" class="panel" aria-label="Конфігурація рою">
+    <div class="heading swarm-heading"><h1>Конфігурація рою</h1><div class="row">
+      <button id="native-standalone" type="button" aria-controls="compose" aria-expanded="false"><span data-icon="terminal"></span>Окремий запуск</button>
+      <button id="save-settings" class="apply-swarm" type="button"><span data-icon="check"></span>Застосувати</button>
+    </div></div>
+    <div class="swarm-coordinator">
+    <label>Провайдер координатора <select id="default-coordinator" aria-label="Провайдер координатора"><option value="codex">Codex</option><option value="claude">Claude Code</option><option value="openrouter">OpenRouter</option></select></label>
+    <fieldset id="codex-settings" class="coordinator-settings">
+      <legend>Codex</legend>
+      <label>Модель <select id="codex-model"></select></label>
+      <input id="codex-model-custom" aria-label="Ідентифікатор моделі Codex" maxlength="100" hidden>
+      <label>Reasoning effort <select id="codex-effort"><option value="">Стандартний</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option></select></label>
+      <small id="codex-diagnostics"></small>
+    </fieldset>
+    <fieldset id="claude-settings" class="coordinator-settings" hidden>
+      <legend>Claude Code</legend>
+      <label>Авторизація <select id="claude-auth"><option value="account">Штатний вхід Claude</option><option value="api">Anthropic API</option></select></label>
+      <label>Модель <select id="claude-model"></select></label>
+      <input id="claude-model-custom" aria-label="Ідентифікатор моделі Claude" maxlength="100" hidden>
+      <label>Effort <select id="claude-effort"><option value="">Стандартний</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option><option>max</option></select></label>
+      <small id="claude-diagnostics"></small>
+      <div class="row"><button id="claude-model-list" type="button">Оновити моделі</button><small id="claude-model-status"></small><small id="claude-effort-status"></small></div>
+      <small id="claude-limits">Ліміти підписки: недоступно</small>
+    </fieldset>
+    <fieldset id="openrouter-settings" class="coordinator-settings" hidden>
+      <legend>OpenRouter</legend>
+      <label>Модель координатора <select id="openrouter-model"></select></label>
+      <small id="openrouter-coordinator-status" role="status"></small>
+      <small>Безкоштовні моделі з інструментами. Після збереження відкрий чат командою <code>python -m agentforge.cli openrouter-chat</code> у папці проєкту.</small>
+    </fieldset>
+    </div>
+    <div class="heading worker-toolbar"><h2>Воркери <small id="worker-count"></small></h2><div class="row">
+      <button id="add-worker" type="button"><span data-icon="plus"></span>Додати</button>
+      <button id="catalog-reload" type="button" aria-label="Оновити каталог" title="Оновити каталог"><span data-icon="reload"></span></button>
+    </div></div>
+    <div id="worker-model-slots"></div>
+    <small id="catalog-status" role="status"></small>
+    <p id="swarm-feedback" role="status" hidden></p>
+    <details>
+      <summary>Режим і профілі</summary>
+      <label>Режим <select id="native-mode"><option value="auto">Auto</option><option value="swarm">Swarm</option><option value="direct">Direct</option></select></label>
+      <div class="row">
+        <select id="swarm-profile" aria-label="Збережений профіль"><option value="">Оберіть профіль</option></select>
+        <input id="profile-name" maxlength="60" aria-label="Назва нового профілю" placeholder="Назва профілю">
+        <button id="save-profile" type="button">Запам’ятати профіль</button>
+      </div>
+    </details>
+  </section>
   <p id="notice" role="status" hidden></p>
-  <section id="native-sessions" class="panel" hidden><div class="heading"><h2>Нативні сесії</h2><button type="button" id="native-standalone" aria-expanded="false">Окремий запуск</button></div><div id="native-session-list"></div></section>
   <form id="compose" class="panel compose-body">
     <div class="heading"><h1>Нове завдання</h1><small id="run-workspace"></small></div>
     <textarea id="prompt" rows="4" maxlength="24000" aria-label="Опиши завдання" aria-describedby="run-hint run-feedback" placeholder="Напиши, що потрібно зробити…"></textarea>
@@ -61,19 +108,14 @@
     <div class="heading"><h2>Активність рою</h2><span id="run-state" role="status">Очікування</span></div>
     <div id="swarm"></div>
   </section>
-  <section id="session" class="panel">
-    <div class="heading"><h2>Поточна сесія</h2><div class="row"><button id="pause" disabled>Пауза черги</button></div></div>
-    <div id="session-summary"></div><ol id="session-timeline" aria-label="Етапи сесії"></ol>
-  </section>
+  <section id="native-sessions" class="panel" hidden><div class="heading"><h2>Активні сесії</h2></div><div id="native-session-list"></div></section>
   <section id="overview-charts" aria-label="Основні діаграми">
     <section class="panel"><h2>Стан завдань</h2><div id="task-chart"></div></section>
     <section class="panel"><div class="heading"><h2>Використання токенів</h2><div class="row"><select id="token-provider" aria-label="Джерело токенів"><option value="">Усі джерела</option><option value="codex">Codex</option><option value="claude">Claude Code</option><option value="openrouter">OpenRouter</option></select><select id="token-kind" aria-label="Метрика"><option value="total">Усі токени</option><option value="input_tokens">Вхідні</option><option value="output_tokens">Вихідні</option><option value="cached_input_tokens">Читання кешу</option><option value="cache_creation_tokens">Запис у кеш</option><option value="cost_usd">Вартість</option></select></div></div><div class="row"><select id="token-model" aria-label="Модель"><option value="">Усі моделі</option></select><select id="token-agent" aria-label="Агент"><option value="">Усі агенти</option></select></div><div id="token-chart"></div><small id="token-updated"></small></section>
   </section>
-  <section id="secondary-charts" aria-label="Додаткові діаграми">
-    <section class="panel"><h2>Навантаження воркерів</h2><div id="worker-chart"></div></section>
-    <section class="panel"><h2>Ефективність моделей</h2><div id="model-chart"></div></section>
-    <section class="panel"><h2>Витрати за сесіями та моделями</h2><div id="cost-chart"></div></section>
-    <section class="panel"><h2>Використання за моделями</h2><div id="usage-by-model"></div></section>
+  <section id="session" class="panel">
+    <div class="heading"><h2>Поточна сесія</h2><div class="row"><button id="pause" disabled>Пауза черги</button></div></div>
+    <div id="session-summary"></div><ol id="session-timeline" aria-label="Етапи сесії"></ol>
   </section>
   <section id="agent-inspector" aria-label="Інспектор агентів" hidden>
     <aside class="panel agent-catalog"><h2>Виконання агентів</h2><div id="agent-list" aria-label="Список агентів"></div><div class="row"><button id="agent-prev" type="button" hidden>Новіші</button><button id="agent-more" type="button" hidden>Старіші</button></div></aside>
@@ -84,6 +126,12 @@
   <section id="recent" class="panel">
     <div class="heading"><h2>Остання активність</h2><button id="open-console">Відкрити консоль</button></div>
     <ol id="overview-events"></ol>
+  </section>
+  <section id="secondary-charts" aria-label="Додаткові діаграми">
+    <section class="panel"><h2>Навантаження воркерів</h2><div id="worker-chart"></div></section>
+    <section class="panel"><h2>Ефективність моделей</h2><div id="model-chart"></div></section>
+    <section class="panel"><h2>Витрати за сесіями та моделями</h2><div id="cost-chart"></div></section>
+    <section class="panel"><h2>Використання за моделями</h2><div id="usage-by-model"></div></section>
   </section>
   <div id="desk" class="desk" hidden>
     <section id="console" class="panel console">
@@ -127,27 +175,6 @@
   </section>
   <section id="settings" class="panel" hidden>
     <div class="heading"><h1>Налаштування</h1></div>
-    <h2>Інтеграції</h2>
-    <label>Маршрутизація нативного чату <select id="native-mode"><option value="auto">Auto</option><option value="swarm">Swarm</option><option value="direct">Direct</option></select></label>
-    <small>Підключення через scripts/install-native.ps1. Після реєстрації відкрий новий чат у клієнті.</small>
-    <label>Координатор за замовчуванням <select id="default-coordinator"><option value="codex">Codex</option><option value="claude">Claude Code</option></select></label>
-    <fieldset class="coordinator-settings">
-      <legend>Codex</legend>
-      <label>Модель <select id="codex-model"></select></label>
-      <input id="codex-model-custom" aria-label="Ідентифікатор моделі Codex" maxlength="100" hidden>
-      <label>Reasoning effort <select id="codex-effort"><option value="">Стандартний</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option></select></label>
-      <small id="codex-diagnostics"></small>
-    </fieldset>
-    <fieldset class="coordinator-settings">
-      <legend>Claude Code</legend>
-      <label>Авторизація <select id="claude-auth"><option value="account">Штатний вхід Claude</option><option value="api">Anthropic API</option></select></label>
-      <label>Модель <select id="claude-model"></select></label>
-      <input id="claude-model-custom" aria-label="Ідентифікатор моделі Claude" maxlength="100" hidden>
-      <label>Effort <select id="claude-effort"><option value="">Стандартний</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option><option>max</option></select></label>
-      <small id="claude-diagnostics"></small>
-      <div class="row"><button id="claude-model-list" type="button">Оновити моделі</button><small id="claude-model-status"></small><small id="claude-effort-status"></small></div>
-      <small id="claude-limits">Ліміти підписки: недоступно</small>
-    </fieldset>
     <h2>Доступ координатора до файлів</h2>
     <label>Режим <select id="access-mode"><option value="workspace">Workspace Only</option><option value="custom">Custom Access</option><option value="full">Full Access</option></select></label>
     <label id="access-paths-label" hidden>Абсолютні шляхи до каталогів, по одному на рядок<textarea id="access-paths" rows="3" placeholder="D:\Projects"></textarea></label>
@@ -158,13 +185,9 @@
     <div class="row"><input type="password" id="key" autocomplete="off" spellcheck="false" placeholder="Ключ OpenRouter"><button id="save-key">Зберегти</button></div>
     <div class="row"><button id="open-workspace">Відкрити робочу папку</button><button id="diagnostics">Перевірити підключення</button></div>
     <dl id="health"></dl>
-    <h2>Воркери OpenRouter</h2>
-    <div class="row"><label>Воркери <input id="max-workers" type="number" min="1" max="5"></label><label>Повтори <input id="retries" type="number" min="0" max="2"></label></div>
-    <h3>Безкоштовні воркери</h3>
-    <textarea id="allowed-models" hidden></textarea>
-    <div class="row"><input id="catalog-search" type="search" aria-label="Пошук моделей" placeholder="Пошук моделей"><select id="catalog-filter" aria-label="Можливості моделей"><option value="">Усі можливості</option><option value="tools">Інструменти</option><option value="vision">Зображення</option><option value="selected">Вибрані</option></select><button id="catalog-reload" type="button">Оновити каталог</button></div>
-    <small id="catalog-status" role="status"></small><div id="model-catalog"></div>
-    <ul id="models"></ul><div><button id="save-settings">Зберегти налаштування</button></div>
+    <label>Повтори <input id="retries" type="number" min="0" max="2"></label>
+    <ul id="models"></ul>
+    <div><button id="save-access" type="button">Зберегти налаштування</button></div>
   </section>
 </main>
 <footer id="status-bar"><span id="components">Перевірка середовища…</span><span id="time"></span></footer>

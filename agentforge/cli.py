@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+from subprocess import SubprocessError
 from pathlib import Path
 
 from .providers import discover_models
@@ -15,8 +16,13 @@ def main():
     sub.add_parser("gui",help="Open the local control panel")
     sub.add_parser("mcp",help="Run the Codex stdio MCP server")
     native = sub.add_parser('native-mcp',help='Connect a native client to the running AgentForge service')
-    native.add_argument('coordinator',choices=('codex','claude'))
+    native.add_argument('coordinator',choices=('codex','claude','openrouter'))
     native.add_argument('--port',type=int,default=8765)
+    native.add_argument('--model')
+    chat = sub.add_parser('openrouter-chat',help='Launch an interactive free OpenRouter coordinator')
+    chat.add_argument('model',nargs='?')
+    chat.add_argument('--project',type=Path)
+    chat.add_argument('--port',type=int,default=8765)
     consent = sub.add_parser('project-consent',help='Set free OpenRouter worker consent for one Git project')
     consent.add_argument('project',type=Path)
     consent.add_argument('choice',choices=('allow','revoke'))
@@ -30,6 +36,13 @@ def main():
     project=sub.add_parser("project",help="Select a local Git project");project.add_argument("path",type=Path)
     enqueue=sub.add_parser("enqueue",help="Add a worker task");enqueue.add_argument("title");enqueue.add_argument("prompt");enqueue.add_argument("--project",type=Path)
     args=parser.parse_args()
+    if args.command=='openrouter-chat':
+        from .openrouter_chat import launch
+        try:
+            raise SystemExit(launch(args.project or get_project() or Path.cwd(),args.model,args.port))
+        except (OSError,ValueError,RuntimeError,SubprocessError) as exc:
+            from .credentials import redact
+            raise SystemExit(redact(exc)) from exc
     if args.command=='project-consent':
         from .config import validate_workspace
         from .runtime import exclude_state, project_settings
@@ -60,9 +73,15 @@ def main():
     if args.command=='native-mcp':
         from .mcp_server import TOOLS,main as mcp_main
         from .native import Bridge
-        bridge = Bridge(args.coordinator,args.port)
-        tools = TOOLS + [{'name':'agentforge_result','description':'Read this session’s worktree diff, changed paths and validation result.',
-                          'inputSchema':{'type':'object','properties':{'task_id':{'type':'string'}},'required':['task_id']}}]
+        bridge = Bridge(args.coordinator,args.port,model=args.model)
+        tools = TOOLS + [
+            {'name':'agentforge_result',
+             'description':'Read a worker diff, changed paths and validation in this session or a closed native session of this project.',
+             'inputSchema':{'type':'object','properties':{'task_id':{'type':'string'}},'required':['task_id']}},
+            {'name':'agentforge_review_queue',
+             'description':'List up to 50 results awaiting review from closed native sessions of the bound project.',
+             'inputSchema':{'type':'object','properties':{}}},
+        ]
         try:
             mcp_main(bridge,tools)
         finally:

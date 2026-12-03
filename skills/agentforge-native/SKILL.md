@@ -16,3 +16,7 @@ Fall back to local subagents, keeping the same coordinator role, when any of the
 - Search, docs, rereading long logs, threads or files to warm up context: the `researcher` agent or `Explore` with `model: haiku`.
 - Small edits stay in the main session.
 Report in the chat which route each piece took.
+
+When resuming in a new chat, bind the same Git root and call `agentforge_review_queue` to find results awaiting review from closed native sessions. If you already know the task ID, use `agentforge_result` directly. Inspect the worktree and record the actual outcome with `agentforge_review`. Record integration only after applying the accepted changes. In the current session, wait for the worker and validation to finish before recording review.
+
+In Swarm mode, check for independent bounded subtasks early and use agentforge_recommend before delegating. Trial work is fine for bounded tasks you review yourself. In Auto mode, recommend based on the task. In Direct mode, leave the worker queue idle. If your client exits while the queue is running, the background service can finish approved tasks and expose their results through agentforge_review_queue after the run closes.

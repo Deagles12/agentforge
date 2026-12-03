@@ -1,4 +1,5 @@
 """Native MCP bridge. The web service owns workers, not the client subprocess."""
+from dataclasses import replace
 from http.client import HTTPConnection
 import json
 from pathlib import Path
@@ -6,10 +7,10 @@ import re
 import secrets
 import subprocess
 import sys
-from threading import Lock
+from threading import Lock, Thread
 import time
 
-from .config import is_within, validate_workspace
+from .config import Settings, is_within, validate_workspace
 from .credentials import redact
 from .providers import discover_models
 from .routing import rank_models, recommend_route
@@ -19,6 +20,8 @@ from .workspace import default_path
 
 RATE_LIMIT_COOLDOWN = 3600
 IDLE_EXIT = 1800
+NATIVE_RUN_PROMPT = 'Native MCP session'
+REVIEWABLE_STATES = ('completed', 'validation_failed')
 
 
 def token_file():
@@ -49,12 +52,15 @@ class NativeGateway:
     def __init__(self, dashboard):
         self.dashboard = dashboard
         self.sessions = {}
+        self.closing = set()
         self.lock = Lock()
 
     def call(self, session, client, name, args):
-        if not re.fullmatch('[0-9a-f]{32}',session) or client not in ('codex','claude'):
+        if not re.fullmatch('[0-9a-f]{32}',session) or client not in ('codex','claude','openrouter'):
             raise ValueError('Invalid native session')
         with self.lock:
+            if session in self.closing:
+                raise ValueError('Native session is closing.')
             bound = self.sessions.get(session)
             if name == 'agentforge_set_project':
                 root = validate_workspace(Path(args['path']))
@@ -65,8 +71,16 @@ class NativeGateway:
                 if len(self.sessions)>=64:
                     raise ValueError('Too many native sessions.')
                 agent = service(root)
+                selected = getattr(self.dashboard.agent, 'settings', None)
+                if isinstance(selected, Settings):
+                    agent.settings = replace(agent.settings, max_workers=selected.max_workers,
+                        worker_models=selected.worker_models, worker_fallbacks=selected.worker_fallbacks,
+                        worker_names=selected.worker_names, worker_roles=selected.worker_roles)
                 agent.openrouter_only = True
-                agent.run_id = agent.store.begin_run('Native MCP session',client)
+                model = args.get('model') if client == 'openrouter' else None
+                if not isinstance(model,str) or not re.fullmatch(r'openrouter/[a-zA-Z0-9_.:/-]{1,149}:free',model):
+                    model = None
+                agent.run_id = agent.store.begin_run(NATIVE_RUN_PROMPT,client,requested_model=model)
                 agent.store.update_run(agent.run_id,'running')
                 self.sessions[session] = agent
                 return {'project':str(root),'run_id':agent.run_id}
@@ -75,14 +89,15 @@ class NativeGateway:
         return self._call(bound,name,args)
 
     def _call(self, agent, name, args):
+        settings = project_settings(agent.workspace)
         mode = self.dashboard.agent.settings.native_mode
-        approved = self.dashboard.agent.settings.openrouter_consent is True and project_settings(agent.workspace).openrouter_consent is True
+        approved = self.dashboard.agent.settings.openrouter_consent is True and settings.openrouter_consent is True
         if name == 'agentforge_recommend':
             route = recommend_route(args['prompt'],independent=args.get('independent',False),
                                     complexity=args.get('complexity'),risk=args.get('risk'))
             if mode=='direct' or not approved:
                 return {'route':'script' if route['route']=='script' else 'codex',
-                        'reason':'Direct mode or missing saved consent for this project.'}
+                        'reason':'Direct mode or free OpenRouter worker access is disabled.'}
             if route['route'] not in ('script',) and agent.store.rate_limited_since(time.time()-RATE_LIMIT_COOLDOWN):
                 return {'route':'codex','limited':True,
                         'reason':'Free OpenRouter workers hit a rate limit recently; use local subagents.'}
@@ -108,6 +123,8 @@ class NativeGateway:
         if name == 'agentforge_status':
             return {'project':str(agent.workspace),'run_id':agent.run_id,
                     'tasks':agent.store.tasks(50,run_id=agent.run_id)}
+        if name == 'agentforge_review_queue':
+            return {'tasks':agent.store.pending_native_reviews(NATIVE_RUN_PROMPT, REVIEWABLE_STATES)}
         if name == 'agentforge_start':
             agent.start()
             return {'queue':'running'}
@@ -119,10 +136,15 @@ class NativeGateway:
             return {'queue':'stopped'}
         task = agent.store.task(args['task_id'])
         if task['run_id'] != agent.run_id:
-            raise ValueError('Task does not belong to this session.')
+            run = agent.store.run_detail(task['run_id'])
+            if (not run or run['prompt'] != NATIVE_RUN_PROMPT or run['ended_at'] is None
+                    or task['status'] not in REVIEWABLE_STATES):
+                raise ValueError('Task must belong to this session or be ready for review in a closed native session of this project.')
         if name == 'agentforge_logs':
             return {'logs':agent.store.logs(task['id'],limit=80)}
         if name == 'agentforge_review':
+            if task['status'] not in REVIEWABLE_STATES:
+                raise ValueError('Wait for the worker and validation to finish before recording review.')
             agent.store.record_review(task['id'],accepted=args['accepted'],rework=args['rework'])
             return {'reviewed':True}
         if name == 'agentforge_integrated':
@@ -151,27 +173,48 @@ class NativeGateway:
                 tasks = agent.store.tasks(100,run_id=agent.run_id)
                 result.append({'id':row['id'],'coordinator':row['coordinator'],'state':row['state'],
                                'project':str(agent.workspace),'started_at':row['started_at'],
+                               'model':row['requested_model'],
                                'tasks':agent.store.run_stages(row['id']),
                                'active':sum(task['status'] in ('starting','running','testing') for task in tasks)})
         return result
 
     def close(self, session):
         with self.lock:
-            agent = self.sessions.pop(session,None)
-        if agent:
-            if agent._thread and agent._thread.is_alive():
+            agent = self.sessions.get(session)
+            if not agent or session in self.closing:
+                return
+            self.closing.add(session)
+        scheduler = agent._thread
+        if scheduler and scheduler.is_alive() and agent.store.get_control('queue','stopped') == 'running':
+            agent.stop_when_drained = True
+            Thread(target=self._finish, args=(session, agent, scheduler),
+                   name='agentforge-native-drain', daemon=True).start()
+        else:
+            if scheduler and scheduler.is_alive():
                 agent.stop()
-                agent._thread.join(timeout=5)
-            import time
+                scheduler.join(timeout=5)
+            self._finish(session, agent)
+
+    def _finish(self, session, agent, scheduler=None):
+        try:
+            if scheduler:
+                scheduler.join()
             agent.store.update_run(agent.run_id,'completed',ended_at=time.time())
+        finally:
+            with self.lock:
+                self.sessions.pop(session,None)
+                self.closing.discard(session)
 
 
 class Bridge:
-    def __init__(self, coordinator, port):
+    def __init__(self, coordinator, port, *, model=None):
+        self.model = model
         self.coordinator, self.port = coordinator, port
         self.session = secrets.token_hex(16)
 
     def call(self, name, args):
+        if name == 'agentforge_set_project' and self.model:
+            args = {**args,'model':self.model}
         try:
             return self._post(name,args)
         except (OSError,ConnectionError):

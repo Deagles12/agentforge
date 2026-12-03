@@ -16,10 +16,16 @@ class Settings:
     retries: int = 1
     opencode_command: str = "opencode"
     allowed_models: tuple[str, ...] = ()
-    openrouter_consent: bool = False
+    openrouter_consent: bool = True
     access_mode: str = 'workspace'
     access_directories: tuple[str, ...] = ()
     native_mode: str = 'auto'
+    coordinator: str = "codex"
+    openrouter_model: str = ""
+    worker_models: tuple[str, ...] = ()
+    worker_fallbacks: tuple[str, ...] = ()
+    worker_names: tuple[str, ...] = ()
+    worker_roles: tuple[str, ...] = ()
 
     def __post_init__(self):
         self.max_workers = max(1, min(5, int(self.max_workers)))

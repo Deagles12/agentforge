@@ -1,4 +1,8 @@
 const paths = {
+  plus:'M12 5v14M5 12h14',
+  close:'m6 6 12 12M18 6 6 18',
+  check:'m5 12 4 4L19 6',
+  reload:'M20 7v5h-5M4 17v-5h5m10-2a8 8 0 0 0-14-3m0 7a8 8 0 0 0 14 3',
   menu:'M3 6h18M3 12h18M3 18h18',
   overview:'M3 3h8v8H3zM14 3h7v8h-7zM3 14h8v7H3zM14 14h7v7h-7z',
   agents:'M12 7v5m-7 4v-4h14v4M9 2h6v5H9zM2 16h6v5H2zM16 16h6v5h-6z',

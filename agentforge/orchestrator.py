@@ -192,17 +192,28 @@ class AgentForge:
                 if self.store.get_control("queue", "running") == "running":
                     slots = worker_slots(self.settings.max_workers) - len(futures)
                     if slots > 0:
-                        for task in self.store.claim_ready_tasks(worker_slots(self.settings.max_workers),self.run_id):
+                        occupied = {slot for _, slot in futures.values()}
+                        available = iter(slot for slot in range(worker_slots(self.settings.max_workers))
+                                         if slot not in occupied)
+                        for task in self.store.claim_ready_tasks(worker_slots(self.settings.max_workers),self.run_id,available=slots):
                             if task["id"] in self._running:
                                 continue
                             self._running.add(task["id"])
-                            futures[pool.submit(self._run_task, task)] = task["id"]
+                            slot = next(available)
+                            for key, values in (
+                                ('configured_model',self.settings.worker_models),
+                                ('fallback_model',self.settings.worker_fallbacks),
+                                ('worker_name',self.settings.worker_names),
+                                ('worker_role',self.settings.worker_roles),
+                            ):
+                                task[key] = values[slot] if slot < len(values) else ''
+                            futures[pool.submit(self._run_task, task)] = (task["id"], slot)
                     if self.stop_when_drained and not futures:
                         self.pause()
                         break
                 done = [f for f in futures if f.done()]
                 for future in done:
-                    task_id = futures.pop(future)
+                    task_id, _ = futures.pop(future)
                     self._running.discard(task_id)
                     try:
                         future.result()
@@ -222,7 +233,14 @@ class AgentForge:
         models, discovery_error = discover_models(executable)
         if self.openrouter_only:
             models = [model for model in models if model.provider == 'openrouter' and model.free]
-        if self.settings.allowed_models:
+        fixed_model = task.get('configured_model')
+        fallback_model = task.get('fallback_model')
+        if fixed_model:
+            free_ids = {model.id for model in models if model.free and model.provider == 'openrouter'}
+            pinned = [model for model in dict.fromkeys((fixed_model, fallback_model)) if model in free_ids]
+            if not pinned:
+                raise RuntimeError(f'Configured free model is unavailable: {fixed_model}')
+        elif self.settings.allowed_models:
             models = [model for model in models if model.id in self.settings.allowed_models]
         if not models:
             raise RuntimeError(discovery_error or "OpenCode returned no models")
@@ -241,6 +259,13 @@ class AgentForge:
         else:
             first=choose_model(models,settings).id
             candidates=[first]+[m.id for m in models if m.id!=first and (m.free or settings.allow_paid)]
+        if fixed_model:
+            candidates = pinned
+            if fixed_model not in candidates:
+                self.store.log(task['id'], 'WARNING', f'Model {fixed_model} unavailable; using {candidates[0]}')
+        elif fallback_model in candidates and len(candidates)>1:
+            primary = next(model for model in candidates if model != fallback_model)
+            candidates = [primary, fallback_model] + [model for model in candidates if model not in (primary, fallback_model)]
         worktree = self.worktrees / task["id"]
         if not is_within(worktree, self.workspace):
             raise RuntimeError("Worktree path escaped selected workspace")
@@ -254,11 +279,16 @@ class AgentForge:
         if added.returncode:
             raise RuntimeError(added.stderr.strip() or "Git worktree creation failed")
         self.store.update_task(task["id"], status="running", worktree=str(worktree), attempts=0,base_commit=base)
+        if task.get('worker_name') or task.get('worker_role'):
+            label = task.get('worker_name') or 'Worker'
+            role = task.get('worker_role')
+            self.store.log(task['id'], 'INFO', f'Assigned to {label}' + (f' ({role})' if role else ''))
         prompt = (
             "You are an independent coding worker. Work only in this repository. "
             "Do not push, publish, or access files outside this workspace. Do not invoke AgentForge or recursively spawn workers. "
             "Read only the scoped files below. Do not search unrelated directories or load broad project context. "
-            "Do not solve unrelated issues. Make the smallest complete change and report changed paths and checks.\n\n"
+            "Do not solve unrelated issues. Make the smallest complete change and report changed paths and checks.\n\n" +
+            ("Specialization: " + task["worker_role"] + "\n\n" if task.get("worker_role") else "") +
             "Task: " + task["prompt"] +
             ("\n\nRelevant context (concise):\n"+task["context"] if task.get("context") else "")+
             ("\n\nFiles in scope:\n"+"\n".join("- "+p for p in json.loads(task.get("files_json") or "[]")) if task.get("files_json") else "")

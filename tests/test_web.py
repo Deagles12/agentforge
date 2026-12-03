@@ -10,6 +10,8 @@ from unittest.mock import Mock, patch
 
 from agentforge.web import Dashboard, handler
 from agentforge.db import Store
+from agentforge.config import Settings
+from agentforge.workspace import prepare_workspace
 
 
 class ObservedServer(ThreadingHTTPServer):
@@ -34,6 +36,114 @@ class WebTests(unittest.TestCase):
         status,raw = self.request('POST','/api/native',payload,**headers)
         self.assertEqual(status,400)
         self.assertIn('agentforge_set_project',json.loads(raw)['error'])
+    def test_native_review_can_resume_in_a_new_chat_in_the_same_project(self):
+        gateway = self.dashboard.native
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            stores = {root / name: Store(root / (name + '.sqlite')) for name in ('first', 'other')}
+            self.dashboard.agent = Mock()
+            with patch('agentforge.native.validate_workspace', side_effect=lambda path: path), patch(
+                'agentforge.native.service', side_effect=lambda path: Mock(
+                    workspace=path, store=stores[path], _thread=None, worktrees=path / 'worktrees'
+                )
+            ), patch('agentforge.native.project_settings'):
+                first, followup, other = ('a'*32, 'b'*32, 'c'*32)
+                def bind(session, project):
+                    return gateway.call(session, 'codex', 'agentforge_set_project',
+                                        {'path': str(root / project)})['run_id']
+
+                run_id = bind(first, 'first')
+                bind(followup, 'first')
+                bind(other, 'other')
+                store = stores[root / 'first']
+                task_id = store.add_task('Worker result', 'Change a file', run_id=run_id)
+                task = {'task_id': task_id}
+                review = {**task, 'accepted': True, 'rework': False}
+                with self.assertRaises(ValueError):
+                    gateway.call(first, 'codex', 'agentforge_review', review)
+                store.update_task(task_id, status='completed', model='test-model')
+                with self.assertRaises(ValueError):
+                    gateway.call(followup, 'codex', 'agentforge_review', review)
+                gateway.close(first)
+
+                history = gateway.call(followup, 'codex', 'agentforge_review_queue', {})
+                self.assertEqual([row['id'] for row in history['tasks']], [task_id])
+                result = gateway.call(followup, 'codex', 'agentforge_result', task)
+                self.assertEqual(result['task']['run_id'], run_id)
+                with self.assertRaises(ValueError):
+                    gateway.call(other, 'codex', 'agentforge_review', review)
+                gateway.call(followup, 'codex', 'agentforge_review', review)
+                gateway.call(followup, 'codex', 'agentforge_integrated', task)
+                self.assertEqual(store.model_stats()['test-model']['accepted'], 1)
+                self.assertIsNotNone(store.task(task_id)['integrated_at'])
+                self.assertEqual(gateway.call(followup, 'codex', 'agentforge_review_queue', {})['tasks'], [])
+
+    def test_closing_native_chat_allows_running_worker_to_finish(self):
+        gateway = self.dashboard.native
+        with tempfile.TemporaryDirectory() as directory:
+            store = Store(Path(directory) / 'state.sqlite')
+            run_id = store.begin_run('Native MCP session','openrouter')
+            store.update_run(run_id,'running')
+            task_id = store.add_task('Worker result','Report a result',run_id=run_id)
+            store.update_task(task_id,status='running')
+            store.set_control('queue','running')
+            release = threading.Event()
+            def complete_worker():
+                release.wait(2)
+                store.update_task(task_id,status='completed',model='test-model')
+            scheduler = threading.Thread(target=complete_worker)
+            agent = Mock(store=store, run_id=run_id, _thread=scheduler, stop_when_drained=False)
+            session = 'a'*32
+            gateway.sessions[session] = agent
+            scheduler.start()
+            try:
+                gateway.close(session)
+                self.assertTrue(agent.stop_when_drained)
+                agent.stop.assert_not_called()
+                self.assertIsNone(store.run_detail(run_id)['ended_at'])
+            finally:
+                release.set()
+                scheduler.join()
+            finished = threading.Event()
+            for _ in range(40):
+                if session not in gateway.sessions:
+                    break
+                finished.wait(.025)
+            self.assertEqual(store.task(task_id)['status'],'completed')
+            self.assertIsNotNone(store.run_detail(run_id)['ended_at'])
+
+    def test_swarm_configuration_preserves_duplicate_slots_and_rejects_paid_models(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = prepare_workspace(Path(directory))
+            dashboard = Dashboard(root)
+            model = 'openrouter/example/worker:free'
+            backup = 'openrouter/example/backup:free'
+            data = dict(max_workers=3, retries=1, allowed_models=[], native_mode='swarm',
+                        coordinator='openrouter', openrouter_model=model,
+                        worker_models=[model, model, ''], worker_fallbacks=['', backup, ''],
+                        worker_names=['First','Second',''], worker_roles=['Testing','',''])
+            dashboard.configure(data)
+            settings = Settings.load(root / '.agentforge' / 'settings.json')
+            self.assertEqual(settings.worker_models, [model, model, ''])
+            self.assertEqual(settings.worker_fallbacks, ['', backup, ''])
+            self.assertEqual(settings.worker_roles, ['Testing','',''])
+            self.assertEqual(settings.openrouter_model, model)
+            self.assertEqual(settings.native_mode, 'swarm')
+            for field, paid in [('openrouter_model', 'openrouter/example/paid'),
+                                ('worker_models', ['openrouter/example/paid']),
+                                ('worker_fallbacks', ['openrouter/example/paid'])]:
+                with self.subTest(field=field), self.assertRaises(ValueError):
+                    dashboard.configure({**data, field: paid})
+
+    def test_openrouter_worker_consent_defaults_on_and_preserves_opt_out(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'settings.json'
+            self.assertTrue(Settings.load(path).openrouter_consent)
+            path.write_text('{}', encoding='utf-8')
+            self.assertTrue(Settings.load(path).openrouter_consent)
+            Settings(openrouter_consent=False).save(path)
+            self.assertFalse(Settings.load(path).openrouter_consent)
+
     def test_saved_openrouter_consent_allows_launch_without_checkbox(self):
         self.dashboard.agent = Mock()
         self.dashboard.agent.settings.openrouter_consent = True
