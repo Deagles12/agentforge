@@ -62,6 +62,12 @@ class Dashboard:
         return {"key_saved": key_saved, "key_error": key_error,"sqlite_ready":self.agent is not None,
                 'max_workers':settings.max_workers if settings else None,'retries':settings.retries if settings else None,
                 'allowed_models':settings.allowed_models if settings else (),
+                'coordinator':settings.coordinator if settings else 'codex',
+                'openrouter_model':settings.openrouter_model if settings else '',
+                'worker_models':settings.worker_models if settings else (),
+                'worker_fallbacks':settings.worker_fallbacks if settings else (),
+                'worker_names':settings.worker_names if settings else (),
+                'worker_roles':settings.worker_roles if settings else (),
                 'openrouter_consent':settings.openrouter_consent is True if settings else False,
                 'access_mode':settings.access_mode if settings else 'workspace',
                 'native_mode':settings.native_mode if settings else 'auto',
@@ -86,6 +92,27 @@ class Dashboard:
                     or not model.endswith(':free') for model in models):
                 raise ValueError('Дозволені лише безкоштовні моделі OpenRouter.')
             settings = self.agent.settings
+            slots = data.get('worker_models', list(settings.worker_models))
+            fallbacks = data.get('worker_fallbacks', list(settings.worker_fallbacks))
+            if any(not isinstance(values,list) or len(values)>5 or any(
+                not isinstance(model,str) or (model and (len(model)>160 or
+                not model.startswith('openrouter/') or not model.endswith(':free'))) for model in values
+            ) for values in (slots,fallbacks)):
+                raise ValueError('Для слотів дозволені лише безкоштовні моделі OpenRouter.')
+            names = data.get('worker_names',list(settings.worker_names))
+            roles = data.get('worker_roles',list(settings.worker_roles))
+            if any(not isinstance(values,list) or len(values)>5 or any(
+                not isinstance(value,str) or len(value)>80 or any(ord(char)<32 for char in value)
+                for value in values
+            ) for values in (names,roles)):
+                raise ValueError('Назва й спеціалізація мають містити до 80 символів в одному рядку.')
+            coordinator = data.get('coordinator',settings.coordinator)
+            openrouter_model = data.get('openrouter_model',settings.openrouter_model)
+            if coordinator not in ('codex','claude','openrouter') or not isinstance(openrouter_model,str) or (
+                openrouter_model and (len(openrouter_model)>160 or not openrouter_model.startswith('openrouter/')
+                                      or not openrouter_model.endswith(':free'))
+            ) or (coordinator == 'openrouter' and not openrouter_model):
+                raise ValueError('Оберіть координатора й безкоштовну модель OpenRouter.')
             consent = data.get('openrouter_consent',settings.openrouter_consent)
             mode = data.get('access_mode',settings.access_mode)
             native_mode = data.get('native_mode',settings.native_mode)
@@ -98,7 +125,9 @@ class Dashboard:
                 raise ValueError('Некоректний список каталогів.')
             settings = replace(settings,max_workers=workers,retries=retries,allowed_models=tuple(dict.fromkeys(models)),
                                allow_paid=False,openrouter_consent=consent,access_mode=mode,
-                               access_directories=tuple(directories),native_mode=native_mode)
+                               access_directories=tuple(directories),native_mode=native_mode,worker_models=tuple(slots),
+                               worker_fallbacks=tuple(fallbacks),coordinator=coordinator,openrouter_model=openrouter_model,
+                               worker_names=tuple(names),worker_roles=tuple(roles))
             settings.save(self.agent.root / 'settings.json')
             self.agent.settings = settings
 

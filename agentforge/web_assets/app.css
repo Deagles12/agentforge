@@ -340,8 +340,10 @@ main[data-view=overview]:not(:has(#notice:not([hidden]))) { grid-template-rows: 
 #history-content pre { max-height: none; }
 .history-log,.history-tasks { display: grid; gap: 5px; padding-left: 22px; }
 .history-log li { white-space: pre-wrap; overflow-wrap: anywhere; }
-#model-catalog { display: grid; gap: 4px; max-height: 45vh; overflow: auto; }
+#worker-model-slots { display: grid; gap: 4px; }
+#worker-model-slots select { width: 100%; }
 .catalog-model { display: flex; gap: 8px; align-items: start; padding: 6px 8px; border: 1px solid var(--line); border-radius: 5px; overflow-wrap: anywhere; }
+.catalog-model > div { flex: 1; min-width: 0; }
 .catalog-model small { display: block; }
 #native-sessions { grid-column: 1 / -1; grid-row: 1; overflow-wrap: anywhere; }
 main[data-view=overview] { grid-template-areas: 'native native' 'notice notice' 'compose compose' 'system system' 'metrics metrics' 'swarm charts' 'session recent' 'secondary secondary'; }

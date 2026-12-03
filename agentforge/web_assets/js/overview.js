@@ -22,7 +22,7 @@ const display = (id,value) => { if ($(id).textContent !== value) $(id).textConte
 const active = state => ['starting','running','testing'].includes(state);
 const fallback = (id,text) => $(id).replaceChildren(element('small',text));
 const modelName = value => value?.split('/').at(-1)?.replace(/:free$/,'');
-const coordinatorName = value => value === 'claude' ? 'Claude Code' : 'Codex';
+const coordinatorName = value => ({claude:'Claude Code',openrouter:'OpenRouter',codex:'Codex'})[value] || 'Codex';
 const selectedCoordinator = () => snapshot?.run?.id && active(snapshot.run.state) ? snapshot.run.coordinator : $('coordinator').value;
 const sum = values => {
   const known = values.filter(value => typeof value === 'number' && Number.isFinite(value));

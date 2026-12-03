@@ -486,7 +486,7 @@ class Store:
             """, (limit,)).fetchall()
             return [dict(r) for r in rows]
 
-    def claim_ready_tasks(self, max_workers: int, run_id=None) -> list[dict]:
+    def claim_ready_tasks(self, max_workers: int, run_id=None, *, available=None) -> list[dict]:
         """Atomically claim queued tasks so GUI and MCP schedulers share one limit."""
         maximum = max(1, min(5, int(max_workers)))
         with self.connect() as db:
@@ -495,6 +495,8 @@ class Store:
                 return []
             active = db.execute("SELECT COUNT(*) FROM tasks WHERE status IN ('starting','running','testing')").fetchone()[0]
             slots = maximum - active
+            if available is not None:
+                slots = min(slots, available)
             if slots <= 0:
                 return []
             rows = db.execute("""

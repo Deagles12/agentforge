@@ -1,13 +1,15 @@
 """Native MCP bridge. The web service owns workers, not the client subprocess."""
+from dataclasses import replace
 from http.client import HTTPConnection
 import json
 from pathlib import Path
 import re
 import secrets
 import subprocess
-from threading import Lock
+from threading import Lock, Thread
+import time
 
-from .config import is_within, validate_workspace
+from .config import Settings, is_within, validate_workspace
 from .credentials import redact
 from .providers import discover_models
 from .routing import rank_models, recommend_route
@@ -27,12 +29,15 @@ class NativeGateway:
     def __init__(self, dashboard):
         self.dashboard = dashboard
         self.sessions = {}
+        self.closing = set()
         self.lock = Lock()
 
     def call(self, session, client, name, args):
-        if not re.fullmatch('[0-9a-f]{32}',session) or client not in ('codex','claude'):
+        if not re.fullmatch('[0-9a-f]{32}',session) or client not in ('codex','claude','openrouter'):
             raise ValueError('Invalid native session')
         with self.lock:
+            if session in self.closing:
+                raise ValueError('Native session is closing.')
             bound = self.sessions.get(session)
             if name == 'agentforge_set_project':
                 root = validate_workspace(Path(args['path']))
@@ -43,8 +48,16 @@ class NativeGateway:
                 if len(self.sessions)>=64:
                     raise ValueError('Too many native sessions.')
                 agent = service(root)
+                selected = getattr(self.dashboard.agent, 'settings', None)
+                if isinstance(selected, Settings):
+                    agent.settings = replace(agent.settings, max_workers=selected.max_workers,
+                        worker_models=selected.worker_models, worker_fallbacks=selected.worker_fallbacks,
+                        worker_names=selected.worker_names, worker_roles=selected.worker_roles)
                 agent.openrouter_only = True
-                agent.run_id = agent.store.begin_run(NATIVE_RUN_PROMPT,client)
+                model = args.get('model') if client == 'openrouter' else None
+                if not isinstance(model,str) or not re.fullmatch(r'openrouter/[a-zA-Z0-9_.:/-]{1,149}:free',model):
+                    model = None
+                agent.run_id = agent.store.begin_run(NATIVE_RUN_PROMPT,client,requested_model=model)
                 agent.store.update_run(agent.run_id,'running')
                 self.sessions[session] = agent
                 return {'project':str(root),'run_id':agent.run_id}
@@ -53,8 +66,9 @@ class NativeGateway:
         return self._call(bound,name,args)
 
     def _call(self, agent, name, args):
+        settings = project_settings(agent.workspace)
         mode = self.dashboard.agent.settings.native_mode
-        approved = self.dashboard.agent.settings.openrouter_consent is True and project_settings(agent.workspace).openrouter_consent is True
+        approved = self.dashboard.agent.settings.openrouter_consent is True and settings.openrouter_consent is True
         if name == 'agentforge_recommend':
             route = recommend_route(args['prompt'],independent=args.get('independent',False),
                                     complexity=args.get('complexity'),risk=args.get('risk'))
@@ -133,27 +147,48 @@ class NativeGateway:
                 tasks = agent.store.tasks(100,run_id=agent.run_id)
                 result.append({'id':row['id'],'coordinator':row['coordinator'],'state':row['state'],
                                'project':str(agent.workspace),'started_at':row['started_at'],
+                               'model':row['requested_model'],
                                'tasks':agent.store.run_stages(row['id']),
                                'active':sum(task['status'] in ('starting','running','testing') for task in tasks)})
         return result
 
     def close(self, session):
         with self.lock:
-            agent = self.sessions.pop(session,None)
-        if agent:
-            if agent._thread and agent._thread.is_alive():
+            agent = self.sessions.get(session)
+            if not agent or session in self.closing:
+                return
+            self.closing.add(session)
+        scheduler = agent._thread
+        if scheduler and scheduler.is_alive() and agent.store.get_control('queue','stopped') == 'running':
+            agent.stop_when_drained = True
+            Thread(target=self._finish, args=(session, agent, scheduler),
+                   name='agentforge-native-drain', daemon=True).start()
+        else:
+            if scheduler and scheduler.is_alive():
                 agent.stop()
-                agent._thread.join(timeout=5)
-            import time
+                scheduler.join(timeout=5)
+            self._finish(session, agent)
+
+    def _finish(self, session, agent, scheduler=None):
+        try:
+            if scheduler:
+                scheduler.join()
             agent.store.update_run(agent.run_id,'completed',ended_at=time.time())
+        finally:
+            with self.lock:
+                self.sessions.pop(session,None)
+                self.closing.discard(session)
 
 
 class Bridge:
-    def __init__(self, coordinator, port):
+    def __init__(self, coordinator, port, *, model=None):
+        self.model = model
         self.coordinator, self.port = coordinator, port
         self.session = secrets.token_hex(16)
 
     def call(self, name, args):
+        if name == 'agentforge_set_project' and self.model:
+            args = {**args,'model':self.model}
         try:
             token = token_file().read_text(encoding='ascii').strip()
         except OSError as exc:

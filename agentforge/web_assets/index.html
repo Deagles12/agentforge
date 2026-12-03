@@ -127,18 +127,18 @@
   </section>
   <section id="settings" class="panel" hidden>
     <div class="heading"><h1>Налаштування</h1></div>
-    <h2>Інтеграції</h2>
+    <h2>Конфігурація рою</h2>
     <label>Маршрутизація нативного чату <select id="native-mode"><option value="auto">Auto</option><option value="swarm">Swarm</option><option value="direct">Direct</option></select></label>
-    <small>Підключення через scripts/install-native.ps1. Після реєстрації відкрий новий чат у клієнті.</small>
-    <label>Координатор за замовчуванням <select id="default-coordinator"><option value="codex">Codex</option><option value="claude">Claude Code</option></select></label>
-    <fieldset class="coordinator-settings">
+
+    <label>Провайдер координатора <select id="default-coordinator"><option value="codex">Codex</option><option value="claude">Claude Code</option><option value="openrouter">OpenRouter</option></select></label>
+    <fieldset id="codex-settings" class="coordinator-settings">
       <legend>Codex</legend>
       <label>Модель <select id="codex-model"></select></label>
       <input id="codex-model-custom" aria-label="Ідентифікатор моделі Codex" maxlength="100" hidden>
       <label>Reasoning effort <select id="codex-effort"><option value="">Стандартний</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option></select></label>
       <small id="codex-diagnostics"></small>
     </fieldset>
-    <fieldset class="coordinator-settings">
+    <fieldset id="claude-settings" class="coordinator-settings" hidden>
       <legend>Claude Code</legend>
       <label>Авторизація <select id="claude-auth"><option value="account">Штатний вхід Claude</option><option value="api">Anthropic API</option></select></label>
       <label>Модель <select id="claude-model"></select></label>
@@ -148,6 +148,29 @@
       <div class="row"><button id="claude-model-list" type="button">Оновити моделі</button><small id="claude-model-status"></small><small id="claude-effort-status"></small></div>
       <small id="claude-limits">Ліміти підписки: недоступно</small>
     </fieldset>
+    <fieldset id="openrouter-settings" class="coordinator-settings" hidden>
+      <legend>OpenRouter</legend>
+      <label>Модель координатора <select id="openrouter-model"></select></label>
+      <small id="openrouter-coordinator-status" role="status"></small>
+      <small>Безкоштовні моделі з інструментами. Після збереження відкрий чат командою <code>python -m agentforge.cli openrouter-chat</code> у папці проєкту.</small>
+    </fieldset>
+    <div class="row">
+      <label>Воркери <select id="max-workers"><option>1</option><option>2</option><option selected>3</option><option>4</option><option>5</option></select></label>
+      <button id="catalog-reload" type="button">Оновити каталог</button>
+    </div>
+    <div id="worker-model-slots"></div>
+    <small id="catalog-status" role="status"></small>
+    <div><button id="save-settings">Зберегти конфігурацію</button></div>
+    <details>
+      <summary>Профілі рою</summary>
+      <div class="row">
+        <select id="swarm-profile" aria-label="Збережений профіль"><option value="">Оберіть профіль</option></select>
+        <input id="profile-name" maxlength="60" aria-label="Назва нового профілю" placeholder="Назва профілю">
+        <button id="save-profile" type="button">Запам’ятати профіль</button>
+      </div>
+    </details>
+    <details>
+    <summary>Розширені налаштування</summary>
     <h2>Доступ координатора до файлів</h2>
     <label>Режим <select id="access-mode"><option value="workspace">Workspace Only</option><option value="custom">Custom Access</option><option value="full">Full Access</option></select></label>
     <label id="access-paths-label" hidden>Абсолютні шляхи до каталогів, по одному на рядок<textarea id="access-paths" rows="3" placeholder="D:\Projects"></textarea></label>
@@ -158,13 +181,9 @@
     <div class="row"><input type="password" id="key" autocomplete="off" spellcheck="false" placeholder="Ключ OpenRouter"><button id="save-key">Зберегти</button></div>
     <div class="row"><button id="open-workspace">Відкрити робочу папку</button><button id="diagnostics">Перевірити підключення</button></div>
     <dl id="health"></dl>
-    <h2>Воркери OpenRouter</h2>
-    <div class="row"><label>Воркери <input id="max-workers" type="number" min="1" max="5"></label><label>Повтори <input id="retries" type="number" min="0" max="2"></label></div>
-    <h3>Безкоштовні воркери</h3>
-    <textarea id="allowed-models" hidden></textarea>
-    <div class="row"><input id="catalog-search" type="search" aria-label="Пошук моделей" placeholder="Пошук моделей"><select id="catalog-filter" aria-label="Можливості моделей"><option value="">Усі можливості</option><option value="tools">Інструменти</option><option value="vision">Зображення</option><option value="selected">Вибрані</option></select><button id="catalog-reload" type="button">Оновити каталог</button></div>
-    <small id="catalog-status" role="status"></small><div id="model-catalog"></div>
-    <ul id="models"></ul><div><button id="save-settings">Зберегти налаштування</button></div>
+    <label>Повтори <input id="retries" type="number" min="0" max="2"></label>
+    <ul id="models"></ul>
+    </details>
   </section>
 </main>
 <footer id="status-bar"><span id="components">Перевірка середовища…</span><span id="time"></span></footer>
