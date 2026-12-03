@@ -110,7 +110,7 @@ footer { justify-content: space-between; border-top: 1px solid var(--line); font
 #compose { border-top: 1px solid var(--line); }
 #compose summary { padding: 6px 0 0; width: fit-content; cursor: pointer; }
 .compose-body { display: grid; gap: 6px; padding-top: 8px; }
-#overview-metrics .metrics { grid-template-columns: repeat(7,minmax(0,1fr)); }
+#overview-metrics .metrics { grid-template-columns: repeat(4,minmax(0,1fr)); }
 #overview-metrics .metrics strong { font-variant-numeric: tabular-nums; font-size: clamp(14px,1.25vw,18px); }
 .topology { display: grid; justify-items: center; padding: 6px 0; --wire: #485360; }
 .topology-node {
@@ -185,20 +185,22 @@ footer { justify-content: space-between; border-top: 1px solid var(--line); font
 /* Dense monitoring layout */
 main[data-view=overview] {
   grid-template-columns: minmax(0,1.12fr) minmax(0,1fr);
-  grid-template-areas: 'notice notice' 'system system' 'metrics metrics' 'swarm charts'
-                       'session recent' 'secondary secondary';
+  grid-template-areas: 'config config' 'notice notice' 'compose compose' 'system metrics'
+                       'swarm native' 'charts charts' 'session recent' 'secondary secondary';
   align-items: stretch;
 }
+main[data-view=overview] #swarm-config { grid-area: config; }
+main[data-view=overview] #native-sessions { grid-area: native; overflow-wrap: anywhere; }
 main[data-view=overview] #notice { grid-area: notice; }
 main[data-view=overview] #system { grid-area: system; }
-main[data-view=overview] #overview-metrics { grid-area: metrics; }
+main[data-view=overview] #overview-metrics { grid-area: metrics; min-width: 0; }
 main[data-view=overview] #agents { grid-area: swarm; }
 main[data-view=overview] #overview-charts { grid-area: charts; }
 main[data-view=overview] #session { grid-area: session; }
 main[data-view=overview] #recent { grid-area: recent; }
 main[data-view=overview] #secondary-charts { grid-area: secondary; }
 main[data-view=overview] > .panel { padding: 8px; gap: 6px; }
-main[data-view=overview]:not(:has(#notice:not([hidden]))) { grid-template-rows: 0 repeat(5,auto); row-gap: 6px; }
+
 .top { padding-block: 6px; }
 .panel { padding: 8px; gap: 6px; }
 h1,h2 { font-size: 14px; }
@@ -253,7 +255,7 @@ h1,h2 { font-size: 14px; }
 .coordinator::before,.coordinator::after,.validation::after { content: none; }
 .validation::before { height: 8px; }
 .node-metrics { display: flex; flex-wrap: wrap; justify-content: center; gap: 0 6px; }
-#overview-charts { gap: 6px; grid-template-columns: minmax(0,.95fr) minmax(0,1.05fr); }
+#overview-charts { gap: 6px; grid-template-columns: minmax(0,.75fr) minmax(0,1.25fr); }
 #overview-charts .panel { padding: 7px; }
 #overview-charts select { min-height: 24px; padding: 1px 4px; font-size: 11px; }
 #task-chart { grid-template-columns: minmax(55px,88px) minmax(0,1fr); gap: 6px; }
@@ -284,8 +286,7 @@ h1,h2 { font-size: 14px; }
 #agent-events li { display: flex; gap: 8px; padding: 2px 6px; overflow-wrap: anywhere; }
 #agent-events time { color: var(--muted); flex: 0 0 auto; }
 @media (max-width: 1100px) {
-  main[data-view=overview] { grid-template-columns: minmax(0,1fr); grid-template-areas: 'notice' 'system' 'metrics' 'swarm' 'charts' 'session' 'recent' 'secondary'; grid-template-rows: auto; }
-  main[data-view=overview]:not(:has(#notice:not([hidden]))) { grid-template-rows: auto; }
+  main[data-view=overview] { grid-template-columns: minmax(0,1fr); grid-template-areas: 'config' 'notice' 'compose' 'system' 'metrics' 'swarm' 'native' 'charts' 'session' 'recent' 'secondary'; }
   #agent-inspector { grid-template-columns: minmax(130px,.8fr) minmax(0,1.4fr); grid-template-areas: 'catalog detail' 'catalog results' 'journal journal'; }
 }
 @media (max-width: 720px) {
@@ -310,11 +311,6 @@ h1,h2 { font-size: 14px; }
 #secondary-charts > .panel:has(#usage-by-model) { grid-column: 1 / -1; }
 .model-usage-table button { border: 0; min-height: 22px; padding: 0; color: var(--good); text-align: left; }
 #token-model,#token-agent { min-width: 0; max-width: 100%; }
-main[data-view=overview] {
-  grid-template-areas: 'notice notice' 'compose compose' 'system system' 'metrics metrics' 'swarm charts'
-                       'session recent' 'secondary secondary';
-}
-main[data-view=overview]:not(:has(#notice:not([hidden]))) { grid-template-rows: 0 repeat(6,auto); }
 #compose { grid-area: compose; border: 1px solid var(--line); padding: 12px; gap: 8px; }
 #compose textarea { min-height: 100px; font-size: 14px; }
 .compose-options label { display: flex; align-items: center; gap: 5px; color: var(--muted); }
@@ -325,10 +321,6 @@ main[data-view=overview]:not(:has(#notice:not([hidden]))) { grid-template-rows: 
 #stop:enabled { background: #b42332; border-color: #b42332; color: white; }
 #run-feedback { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
 #run-reply { max-height: 210px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: 5px 0 0; }
-@media (max-width:1100px) {
-  main[data-view=overview] { grid-template-areas: 'notice' 'compose' 'system' 'metrics' 'swarm' 'charts' 'session' 'recent' 'secondary'; }
-  main[data-view=overview]:not(:has(#notice:not([hidden]))) { grid-template-rows: auto; }
-}
 .history-filters input[type=search] { flex: 1 1 240px; }
 #run-list { display: flex; flex-direction: column; gap: 5px; }
 .history-record { flex: none; min-width: 0; min-height: 54px; padding: 6px 8px; align-items: start; border: 1px solid var(--line); border-radius: 5px; }
@@ -345,9 +337,38 @@ main[data-view=overview]:not(:has(#notice:not([hidden]))) { grid-template-rows: 
 .catalog-model { display: flex; gap: 8px; align-items: start; padding: 6px 8px; border: 1px solid var(--line); border-radius: 5px; overflow-wrap: anywhere; }
 .catalog-model > div { flex: 1; min-width: 0; }
 .catalog-model small { display: block; }
-#native-sessions { grid-column: 1 / -1; grid-row: 1; overflow-wrap: anywhere; }
-main[data-view=overview] { grid-template-areas: 'native native' 'notice notice' 'compose compose' 'system system' 'metrics metrics' 'swarm charts' 'session recent' 'secondary secondary'; }
-main[data-view=overview]:not(:has(#notice:not([hidden]))) { grid-template-rows: auto; }
-@media (max-width:1100px) {
-  main[data-view=overview] { grid-template-areas: 'native' 'notice' 'compose' 'system' 'metrics' 'swarm' 'charts' 'session' 'recent' 'secondary'; }
+
+main[data-view=overview] #swarm-config { border-top: 2px solid #54c28c; padding: 10px 12px; gap: 5px; }
+#swarm-config small:empty { display: none; }
+#swarm-config .coordinator-settings small { flex-basis: auto; }
+#swarm-config .coordinator-settings .row { flex-basis: 100%; }
+.swarm-heading h1 { font-size: 17px; }
+#swarm-config button { display: inline-flex; align-items: center; gap: 6px; }
+#save-settings.apply-swarm { background: #73d7a0; border-color: #73d7a0; color: #11271b; font-weight: 700; padding-inline: 14px; }
+#save-settings.apply-swarm:hover:enabled { background: #a0e9bf; border-color: #a0e9bf; }
+.swarm-coordinator { display: grid; grid-template-columns: minmax(145px,.55fr) minmax(0,2fr); gap: 8px 14px; align-items: start; }
+.swarm-coordinator > label { display: grid; gap: 4px; }
+.swarm-coordinator label:has(select) { color: var(--muted); font-size: 12px; }
+.swarm-coordinator select { color: var(--text); max-width: 100%; }
+.swarm-coordinator .coordinator-settings { margin: 0; padding: 3px 0 0; border: 0; align-items: end; }
+.swarm-coordinator legend { position: absolute; clip-path: inset(50%); }
+.swarm-coordinator .coordinator-settings label { display: grid; gap: 4px; min-width: 0; }
+.swarm-coordinator .coordinator-settings label:first-of-type { flex: 1 1 180px; }
+.swarm-coordinator .coordinator-settings small { flex: 1 0 100%; }
+.worker-toolbar { margin-top: 4px; padding-top: 6px; border-top: 1px solid var(--line); }
+.worker-toolbar small { padding-left: 4px; font-weight: 400; }
+#worker-model-slots { grid-template-columns: repeat(auto-fit,minmax(min(195px,100%),1fr)); gap: 6px; }
+.catalog-model { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 4px; background: var(--bg); }
+.catalog-model > strong { align-self: center; font-size: 12px; }
+.catalog-model > div { grid-column: 1/-1; grid-row: 2; }
+.catalog-model .remove-worker { grid-column: 2; grid-row: 1; min-height: 24px; padding: 3px; background: transparent; border-color: transparent; }
+.catalog-model details { margin-top: 4px; color: var(--muted); font-size: 12px; }
+.catalog-model details > label { display: grid; gap: 2px; margin-top: 6px; }
+#swarm-config summary { cursor: pointer; }
+#swarm-config > details { color: var(--muted); font-size: 12px; }
+#swarm-feedback { font-size: 12px; }
+#native-session-list { display: grid; gap: 5px; }
+#native-session-list > p { padding: 6px 8px; border: 1px solid var(--line); border-radius: 5px; }
+@media (max-width: 680px) {
+  .swarm-coordinator { grid-template-columns: minmax(0,1fr); }
 }

@@ -1,3 +1,4 @@
+import {icon} from './icons.js';
 import {loadHistory,historyRepeat} from './history.js';
 import {$, action, api, cost, date, details, element, notice, num} from './api.js';
 import {connectEvents} from './console.js';
@@ -190,11 +191,11 @@ function route(next, load = true) {
     else button.removeAttribute('aria-current');
   }
   const shown = {
-    overview:['native-sessions','system','overview-metrics','agents','session','overview-charts','secondary-charts','recent'],
+    overview:['swarm-config','native-sessions','system','overview-metrics','agents','session','overview-charts','secondary-charts','recent'],
     agents:['agents','agent-inspector'],tasks:['desk','tasks'],console:splitConsole?['desk','console','tasks','split']:['desk','console'],
     usage:['usage'],history:['history'],settings:['settings'],
   };
-  for (const id of ['native-sessions','compose','system','overview-metrics','agents','session','overview-charts','secondary-charts','recent','agent-inspector','desk','console','tasks','split','usage','history','settings']) {
+  for (const id of ['swarm-config','native-sessions','compose','system','overview-metrics','agents','session','overview-charts','secondary-charts','recent','agent-inspector','desk','console','tasks','split','usage','history','settings']) {
     $(id).hidden = !shown[next].includes(id);
   }
   $('compose').hidden = next!=='overview' || !standalone;
@@ -202,7 +203,7 @@ function route(next, load = true) {
   $('console-tasks').setAttribute('aria-pressed',String(splitConsole));
   if (next==='history') action(()=>loadHistory())();
   if (next==='usage') action(loadUsage)();
-  if (next==='settings') { action(()=>loadModelCatalog())(); action(()=>loadWorkerCatalog())(); }
+  if (next==='overview') { action(()=>loadModelCatalog())(); action(()=>loadWorkerCatalog())(); }
   if (next==='tasks' || next==='console' && splitConsole) action(loadTasks)();
   if (next==='overview' && connected) updateOverview();
   if (next==='agents' && load) action(()=>refreshAgents(status))();
@@ -339,22 +340,22 @@ async function loadSetup(withDiagnostics = false) {
   if ($('claude-auth').value==='api' && setup.anthropic_api_configured && !catalogs.api.length) loadModelCatalog();
   $('claude-diagnostics').textContent = [setup.claude_version,
     setup.claude_authenticated?'Вхід підтверджено · '+setup.claude_auth_method:setup.claude_error || (setup.claude_installed?'Перевір вхід Claude':'CLI відсутній'),mcp].filter(Boolean).join(' · ');
-  $('max-workers').value = setup.max_workers ?? '';
   $('retries').value = setup.retries ?? '';
   $('openrouter-consent').checked = setup.openrouter_consent === true;
   $('access-mode').value = setup.access_mode || 'workspace';
-  $('native-mode').value = setup.native_mode || 'auto';
   $('access-paths').value = (setup.access_directories || []).join('\n');
   $('access-mode').onchange();
-  $('default-coordinator').value = setup.coordinator || $('coordinator').value;
-  openrouterModel = setup.openrouter_model || '';
-  showCoordinatorSettings();
   if (!workerSelectionDirty) {
+    workerCount = setup.max_workers ?? 3;
+    $('native-mode').value = setup.native_mode || 'auto';
+    $('default-coordinator').value = setup.coordinator || $('coordinator').value;
+    openrouterModel = setup.openrouter_model || '';
     workerModels = [...(setup.worker_models || [])];
     workerFallbacks = [...(setup.worker_fallbacks || [])];
     workerNames = [...(setup.worker_names || [])];
     workerRoles = [...(setup.worker_roles || [])];
   }
+  showCoordinatorSettings();
   renderWorkerCatalog();
   renderProfiles();
   $('run-worker-models').textContent = chosenWorkers().length ? chosenWorkers().join(' · ') : 'Автоматичний вибір безкоштовних воркерів';
@@ -377,7 +378,13 @@ function showCoordinatorSettings() {
   const provider = $('default-coordinator').value;
   for (const name of ['codex','claude','openrouter']) $(name+'-settings').hidden = name!==provider;
 }
-$('default-coordinator').onchange = showCoordinatorSettings;
+$('default-coordinator').onchange = () => {
+  workerSelectionDirty = true;
+  showCoordinatorSettings();
+  if ($('default-coordinator').value==='claude') action(()=>loadModelCatalog())();
+  if ($('default-coordinator').value==='openrouter') action(()=>loadWorkerCatalog())();
+};
+$('native-mode').onchange = () => { workerSelectionDirty = true; };
 $('coordinator').onchange = () => {
   storage.set('agentforge.coordinator',$('coordinator').value);
   $('anthropic-approved').checked = false;
@@ -425,7 +432,7 @@ for (const coordinator of ['codex','claude']) {
 }
 renderModelFields();
 setInterval(() => {
-  if (page==='settings' && $('claude-auth').value==='account' && !setup?.claude_authenticated) loadModelCatalog(true).catch(()=>{});
+  if (page==='overview' && $('claude-auth').value==='account' && !setup?.claude_authenticated) loadModelCatalog(true).catch(()=>{});
 },20000);
 $('run-workers').value = storage.get('agentforge.run-workers') || '3';
 $('run-workers').onchange = () => storage.set('agentforge.run-workers',$('run-workers').value);
@@ -484,12 +491,13 @@ $('save-key').onclick = action(async () => {
 let workerCatalog;
 let workerCatalogRequest;
 let workerSelectionDirty = false;
+let workerCount = 3;
 let openrouterModel = "";
 let workerModels = [];
 let workerFallbacks = [];
 let workerNames = [];
 let workerRoles = [];
-const activeSlots = values => Array.from({length:Number($('max-workers').value)}, (_,index)=>values[index] || '');
+const activeSlots = values => Array.from({length:workerCount}, (_,index)=>values[index] || '');
 const chosenWorkers = () => activeSlots(workerModels).filter(Boolean);
 function renderWorkerCatalog() {
   const rows = workerCatalog || [];
@@ -510,9 +518,11 @@ function renderWorkerCatalog() {
     status.textContent = text;
     status.classList.toggle('good',Boolean(compatible && setup?.key_saved && setup?.opencode_installed));
   };
-  coordinator.onchange = () => { openrouterModel = coordinator.value; showStatus(); };
+  coordinator.onchange = () => { openrouterModel = coordinator.value; workerSelectionDirty = true; showStatus(); };
   showStatus();
-  $('worker-model-slots').replaceChildren(...Array.from({length:Number($('max-workers').value)}, (_, index)=>{
+  $('worker-count').textContent = workerCount + ' / 5';
+  $('add-worker').disabled = workerCount >= 5;
+  $('worker-model-slots').replaceChildren(...Array.from({length:workerCount}, (_, index)=>{
     const label = element('div', null, 'catalog-model');
     label.append(element('strong',workerNames[index] || 'Воркер '+(index+1)));
     const field = element('div');
@@ -569,8 +579,22 @@ function renderWorkerCatalog() {
     const fallbackLabel = element('label','Резервна модель');
     fallbackLabel.append(fallback);
     advanced.append(fallbackLabel);
+    const remove = element('button',null,'remove-worker');
+    remove.type = 'button';
+    remove.title = 'Видалити воркера '+(index+1);
+    remove.setAttribute('aria-label',remove.title);
+    remove.disabled = workerCount <= 1;
+    remove.append(icon('close'));
+    remove.onclick = () => {
+      for (const list of [workerModels, workerFallbacks, workerNames, workerRoles]) list.splice(index,1);
+      workerCount--;
+      workerSelectionDirty = true;
+      renderWorkerCatalog();
+      const next = $('worker-model-slots').children[Math.min(index,workerCount-1)];
+      (next.querySelector('.remove-worker:not(:disabled)') || $('add-worker')).focus();
+    };
     field.append(select, details, advanced);
-    label.append(field);
+    label.append(field,remove);
     return label;
   }));
 }
@@ -587,7 +611,14 @@ async function loadWorkerCatalog(force=false) {
   })();
   return workerCatalogRequest;
 }
-$('max-workers').onchange=renderWorkerCatalog;
+$('add-worker').onclick = () => {
+  if (workerCount>=5) return;
+  for (const list of [workerModels,workerFallbacks,workerNames,workerRoles]) list[workerCount] = '';
+  workerCount++;
+  workerSelectionDirty = true;
+  renderWorkerCatalog();
+  $('worker-model-slots').lastElementChild.querySelector('select').focus();
+};
 $('catalog-reload').onclick=action(()=>loadWorkerCatalog(true));
 $('access-mode').onchange = () => { $('access-paths-label').hidden = $('access-mode').value!=='custom'; };
 const profileKey = () => 'agentforge.swarm-profiles:'+setup?.project;
@@ -605,7 +636,7 @@ $('save-profile').onclick = action(() => {
   const profiles = readProfiles().filter(profile=>profile.name!==name);
   profiles.push({
     name, coordinator:$('default-coordinator').value, openrouterModel,
-    mode:$('native-mode').value, workers:$('max-workers').value,
+    mode:$('native-mode').value, workers:workerCount,
     models:activeSlots(workerModels), fallbacks:activeSlots(workerFallbacks),
     names:activeSlots(workerNames), roles:activeSlots(workerRoles),
     codex:modelValue('codex'), claude:modelValue('claude'),
@@ -621,7 +652,7 @@ $('swarm-profile').onchange = () => {
   if (!profile) return;
   $('default-coordinator').value = profile.coordinator;
   $('native-mode').value = profile.mode;
-  $('max-workers').value = profile.workers;
+  workerCount = Math.max(1,Math.min(5,Number(profile.workers) || 3));
   openrouterModel = profile.openrouterModel;
   workerModels = [...profile.models];
   workerFallbacks = [...profile.fallbacks];
@@ -634,23 +665,52 @@ $('swarm-profile').onchange = () => {
   renderModelFields();
   renderWorkerCatalog();
 };
-$('save-settings').onclick = action(async () => {
-  await api('settings',{
-    max_workers:Number($('max-workers').value),retries:$('retries').valueAsNumber,
-    openrouter_consent:$('openrouter-consent').checked,native_mode:$('native-mode').value,access_mode:$('access-mode').value,
-    access_directories:$('access-paths').value.split('\n').map(value=>value.trim()).filter(Boolean),
-    coordinator:$('default-coordinator').value,openrouter_model:openrouterModel,
-    allowed_models:setup.allowed_models || [],
-    worker_models:activeSlots(workerModels),
-    worker_fallbacks:activeSlots(workerFallbacks),
-    worker_names:activeSlots(workerNames),worker_roles:activeSlots(workerRoles),
-  });
-  workerSelectionDirty = false;
-  await loadSetup();
-  if ($('default-coordinator').value!=='openrouter') {
-    $('coordinator').value = $('default-coordinator').value;
-    $('coordinator').onchange();
+function saveConfiguration(button, update) {
+  return async () => {
+    if (!setup?.workspace_ready) throw Error('Робоча папка ще недоступна.');
+    button.disabled = true;
+    try {
+      await api('settings',{max_workers:setup.max_workers,retries:setup.retries,
+        allowed_models:setup.allowed_models || [],...update()});
+    } finally {
+      button.disabled = false;
+    }
+  };
+}
+const applySwarm = saveConfiguration($('save-settings'),()=>({
+  max_workers:workerCount,native_mode:$('native-mode').value,
+  coordinator:$('default-coordinator').value,openrouter_model:openrouterModel,
+  worker_models:activeSlots(workerModels),worker_fallbacks:activeSlots(workerFallbacks),
+  worker_names:activeSlots(workerNames),worker_roles:activeSlots(workerRoles),
+}));
+$('save-settings').onclick = async () => {
+  const message = $('swarm-feedback');
+  message.hidden = false;
+  message.dataset.tone = 'unknown';
+  message.textContent = 'Зберігаю…';
+  try {
+    await applySwarm();
+    workerSelectionDirty = false;
+    await loadSetup();
+    if ($('default-coordinator').value!=='openrouter') {
+      $('coordinator').value = $('default-coordinator').value;
+      $('coordinator').onchange();
+    }
+    message.dataset.tone = 'good';
+    message.textContent = 'Конфігурацію застосовано.';
+  } catch (error) {
+    message.dataset.tone = 'bad';
+    message.textContent = error.message;
   }
+};
+const saveAccess = saveConfiguration($('save-access'),()=>({
+  retries:$('retries').valueAsNumber,openrouter_consent:$('openrouter-consent').checked,
+  access_mode:$('access-mode').value,
+  access_directories:$('access-paths').value.split('\n').map(value=>value.trim()).filter(Boolean),
+}));
+$('save-access').onclick = action(async () => {
+  await saveAccess();
+  await loadSetup();
   notice('Налаштування збережено.');
 });
 for (const id of ['prompt','anthropic-approved']) $(id).addEventListener('input', controls);
