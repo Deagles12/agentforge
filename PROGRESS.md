@@ -1,5 +1,11 @@
 # Progress
 
+## Native integration
+
+- The local service owns project-bound native worker queues. The stdio bridge forwards MCP calls without spawning a coordinator. The browser is optional.
+- Loopback HTTP smoke test confirmed binding to a separate Git repository, persisted run history, missing-consent rejection and closing a native session.
+- Interactive Codex Desktop and authenticated Claude Code acceptance, hooks, and complete cross-project activity history in the dashboard remain pending.
+
 ## Model selector and live usage
 
 - The launch form was collapsed and disabled submission when prerequisites failed, so users received no click feedback. The visible form now explains the blocker, supports Ctrl+Enter and shows coordinator replies and errors under the prompt.

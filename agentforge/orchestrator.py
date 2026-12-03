@@ -141,7 +141,7 @@ class AgentForge:
             safe_files.append(raw.replace("\\","/"))
         test_modules=validate_test_modules(tests or [])
         return self.store.add_task(title.strip()[:160], prompt.strip()[:4000], depends_on, context.strip()[:4000], safe_files,test_modules,
-                                   run_id=os.environ.get('AGENTFORGE_RUN_ID'))
+                                   run_id=self.run_id)
 
     def start(self) -> None:
         with self._scheduler_lock:

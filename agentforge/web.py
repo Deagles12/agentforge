@@ -22,7 +22,10 @@ import sys
 import time
 import tempfile
 from datetime import datetime
-from .config import is_within
+from .config import access_directories, is_within
+from dataclasses import replace
+import secrets
+from .native import NativeGateway, token_file
 from .providers import discover_models
 from .process_tree import WorkspaceLock
 from .coordinators import COORDINATORS, CoordinatorOptions
@@ -47,6 +50,8 @@ class Dashboard:
         self.stream_slots = BoundedSemaphore(8)
         self.workspace_error = ""
         self.fixed_workspace = False
+        self.native = NativeGateway(self)
+        self.native_token = None
 
     def setup(self):
         try:
@@ -57,6 +62,10 @@ class Dashboard:
         return {"key_saved": key_saved, "key_error": key_error,"sqlite_ready":self.agent is not None,
                 'max_workers':settings.max_workers if settings else None,'retries':settings.retries if settings else None,
                 'allowed_models':settings.allowed_models if settings else (),
+                'openrouter_consent':settings.openrouter_consent is True if settings else False,
+                'access_mode':settings.access_mode if settings else 'workspace',
+                'native_mode':settings.native_mode if settings else 'auto',
+                'access_directories':settings.access_directories if settings else (),
                 "git_installed":bool(shutil.which('git')),
                 "codex_installed": bool(shutil.which("codex")), "opencode_installed": bool(shutil.which("opencode")),
                 'claude_installed':bool(shutil.which('claude.exe') or shutil.which('claude')),
@@ -77,11 +86,21 @@ class Dashboard:
                     or not model.endswith(':free') for model in models):
                 raise ValueError('Дозволені лише безкоштовні моделі OpenRouter.')
             settings = self.agent.settings
-            settings.max_workers = workers
-            settings.retries = retries
-            settings.allowed_models = tuple(dict.fromkeys(models))
-            settings.allow_paid = False
+            consent = data.get('openrouter_consent',settings.openrouter_consent)
+            mode = data.get('access_mode',settings.access_mode)
+            native_mode = data.get('native_mode',settings.native_mode)
+            directories = data.get('access_directories',settings.access_directories)
+            if type(consent) is not bool or mode not in ('workspace','custom','full') or native_mode not in ('auto','swarm','direct'):
+                raise ValueError('Некоректні налаштування дозволів.')
+            if mode=='custom':
+                directories = access_directories(mode,directories)
+            elif not isinstance(directories,(list,tuple)) or len(directories)>32 or any(not isinstance(path,str) for path in directories):
+                raise ValueError('Некоректний список каталогів.')
+            settings = replace(settings,max_workers=workers,retries=retries,allowed_models=tuple(dict.fromkeys(models)),
+                               allow_paid=False,openrouter_consent=consent,access_mode=mode,
+                               access_directories=tuple(directories),native_mode=native_mode)
             settings.save(self.agent.root / 'settings.json')
+            self.agent.settings = settings
 
     def start_run(self, task, coordinator='codex', options=None, *, max_workers=None):
         with self.control_lock:
@@ -97,7 +116,8 @@ class Dashboard:
                 self.agent.settings.max_workers = max_workers
                 self.agent.settings.save(self.agent.root / 'settings.json')
             self.agent.pause()
-            # The browser never supplies a filesystem path.
+            directories = access_directories(self.agent.settings.access_mode,self.agent.settings.access_directories)
+            options = replace(options or CoordinatorOptions(),directories=directories)
             self.run.start(str(self.project),task,coordinator,options)
 
     def task_action(self, task_id, action):
@@ -378,6 +398,8 @@ def handler(dashboard: Dashboard):
                     self.json(200, dashboard.logs(parse_qs(url.query).get("task", [None])[0]))
                 elif url.path == '/api/diagnostics':
                     self.json(200,dashboard.diagnostics())
+                elif url.path == '/api/native/sessions':
+                    self.json(200,dashboard.native.summaries())
                 elif url.path == '/api/model-catalog':
                     self.json(200,free_catalog(dashboard.agent.store.catalog_stats() if dashboard.agent else {}))
                 elif url.path == '/api/claude/account':
@@ -435,6 +457,25 @@ def handler(dashboard: Dashboard):
                 self.json(500, {"error": "Could not read AgentForge state."})
 
         def do_POST(self):
+            if self.path=='/api/native':
+                expected = dashboard.native_token
+                bearer = self.headers.get('Authorization','')
+                if not expected or not self.origin_allowed() or self.headers.get('Origin') is not None or not secrets.compare_digest(bearer.encode(),('Bearer '+expected).encode()):
+                    self.json(403,{'error':'Native gateway authentication required.'})
+                    return
+                try:
+                    length = int(self.headers.get('Content-Length','0'))
+                    if not 0 < length <= 65536 or self.headers.get_content_type()!='application/json':
+                        raise ValueError('Invalid native request.')
+                    data = json.loads(self.rfile.read(length))
+                    if data['name']=='close':
+                        dashboard.native.close(data['session'])
+                        self.json(200,{'closed':True})
+                    else:
+                        self.json(200,dashboard.native.call(data['session'],data['coordinator'],data['name'],data['args']))
+                except (KeyError,TypeError,ValueError,OSError,RuntimeError,sqlite3.Error,subprocess.SubprocessError) as exc:
+                    self.json(400,{'error':redact(exc)})
+                return
             if not self.origin_allowed() or self.headers.get("X-AgentForge") != "dashboard":
                 self.json(403, {"error": "Local dashboard requests only."})
                 return
@@ -489,8 +530,9 @@ def handler(dashboard: Dashboard):
                     elif self.path == "/api/run":
                         if not isinstance(data.get("task"), str) or not data["task"].strip():
                             raise ValueError("Введи завдання.")
-                        if data.get("approved") is not True:
-                            raise ValueError("Підтвердь використання OpenRouter.")
+                        approved = dashboard.agent is not None and dashboard.agent.settings.openrouter_consent is True
+                        if not approved and data.get('approved') is not True:
+                            raise ValueError('Дозволь безкоштовних воркерів OpenRouter у налаштуваннях.')
                         coordinator = data.get('coordinator','codex')
                         if coordinator not in ('codex','claude'):
                             raise ValueError('Невідомий координатор.')
@@ -545,6 +587,9 @@ def serve(project: Path | None = None, *, port: int = 8765, open_browser: bool =
             root = prepare_workspace()
             stack.enter_context(WorkspaceLock(root / '.agentforge' / 'dashboard.lock'))
             dashboard = Dashboard(root)
+            dashboard.native_token = secrets.token_urlsafe(32)
+            token_file().write_text(dashboard.native_token,encoding='ascii')
+            stack.callback(token_file().unlink,missing_ok=True)
             dashboard.agent.store.recover_runs()
             if not dashboard.agent.store.dashboard_state(0)[2]:
                 dashboard.agent.pause()
@@ -567,6 +612,8 @@ def serve(project: Path | None = None, *, port: int = 8765, open_browser: bool =
         except KeyboardInterrupt:
             pass
         finally:
+            for session in list(dashboard.native.sessions):
+                dashboard.native.close(session)
             dashboard.run.stop()
             if dashboard.agent and dashboard.agent._thread and dashboard.agent._thread.is_alive():
                 dashboard.agent.stop()

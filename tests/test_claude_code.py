@@ -10,9 +10,28 @@ from agentforge.claude_code import auth_status, consume
 from agentforge.db import Store
 from agentforge.runner import Run
 from agentforge.coordinators import ClaudeAdapter, CoordinatorOptions
+from agentforge.coordinators import CodexAdapter
+from agentforge.config import Settings, access_directories
 
 
 class ClaudeCodeTests(unittest.TestCase):
+    def test_custom_directories_survive_restart_and_use_cli_permissions(self):
+        with tempfile.TemporaryDirectory(prefix='agentforge access ') as folder:
+            root = Path(folder).resolve()
+            external = root/'external files'
+            external.mkdir()
+            path = root/'settings.json'
+            Settings(openrouter_consent=True,access_mode='custom',access_directories=(str(external),)).save(path)
+            settings = Settings.load(path)
+            self.assertTrue(settings.openrouter_consent)
+            options = CoordinatorOptions(directories=access_directories(settings.access_mode,settings.access_directories))
+            for adapter in (CodexAdapter(),ClaudeAdapter()):
+                args = adapter.launch_command(adapter.id,root,root/'mcp.json',{},options)
+                self.assertEqual(args[args.index('--add-dir')+1],str(external))
+                self.assertNotIn('--dangerously-skip-permissions',args)
+            self.assertEqual(access_directories('workspace',settings.access_directories),())
+            with self.assertRaises(ValueError):
+                access_directories('custom',['relative'])
     def test_mcp_failure_includes_provider_detail_in_run_feedback(self):
         run = Run()
         run.coordinator = 'claude'

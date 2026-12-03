@@ -53,7 +53,7 @@ class Server:
             project = get_project()
             return {"project":str(project) if project else None,"status":service(project).store.snapshot() if project else None}
         if name == "agentforge_enqueue":
-            task_id = service().enqueue(args["title"],args["prompt"],args.get("depends_on"),args.get("context",""),args.get("files",[]),args.get("tests",[]))
+            task_id = self._service().enqueue(args["title"],args["prompt"],args.get("depends_on"),args.get("context",""),args.get("files",[]),args.get("tests",[]))
             return {"task_id":task_id}
         if name == "agentforge_start":
             self._service().start()
@@ -78,12 +78,13 @@ class Server:
         return self.agent
 
 
-def main():
+def main(server=None, tool_definitions=None):
     if is_worker_process():
         sys.stderr.write("AgentForge MCP is disabled inside OpenCode worker processes.\n")
         raise SystemExit(78)
-    server = Server()
-    known_tools = {tool['name'] for tool in TOOLS}
+    server = server or Server()
+    tool_definitions = TOOLS if tool_definitions is None else tool_definitions
+    known_tools = {tool['name'] for tool in tool_definitions}
     for raw in sys.stdin:
         request=None
         started = time.monotonic()
@@ -101,7 +102,7 @@ def main():
             elif method == "ping":
                 result = {}
             elif method == "tools/list":
-                result = {"tools": TOOLS}
+                result = {"tools": tool_definitions}
             elif method == "tools/call":
                 params = request.get("params",{})
                 name = params["name"]
@@ -118,7 +119,7 @@ def main():
               ms=round((time.monotonic()-started)*1000))
         sys.stdout.write(redact(json.dumps(response))+"\n")
         sys.stdout.flush()
-    if server.agent:
+    if getattr(server,'agent',None):
         server.agent.stop()
 
 

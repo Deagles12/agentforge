@@ -16,6 +16,10 @@ class Settings:
     retries: int = 1
     opencode_command: str = "opencode"
     allowed_models: tuple[str, ...] = ()
+    openrouter_consent: bool = False
+    access_mode: str = 'workspace'
+    access_directories: tuple[str, ...] = ()
+    native_mode: str = 'auto'
 
     def __post_init__(self):
         self.max_workers = max(1, min(5, int(self.max_workers)))
@@ -35,6 +39,35 @@ class Settings:
     def save(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(asdict(self), indent=2), encoding="utf-8")
+
+
+def access_directories(mode, directories):
+    if mode not in ('workspace','custom','full') or not isinstance(directories,(list,tuple)) or len(directories)>32:
+        raise ValueError('Некоректні налаштування доступу.')
+    if mode=='workspace':
+        return ()
+    if mode=='full':
+        if os.name!='nt':
+            return ('/',)
+        import ctypes
+        kernel = ctypes.windll.kernel32
+        mask = kernel.GetLogicalDrives()
+        roots = tuple(f'{chr(65+index)}:\\' for index in range(26) if mask & (1 << index))
+        return tuple(root for root in roots if kernel.GetDriveTypeW(ctypes.c_wchar_p(root)) in (2,3))
+    resolved = []
+    for raw in directories:
+        if not isinstance(raw,str) or not Path(raw).is_absolute():
+            raise ValueError('Вкажи абсолютний шлях до каталогу.')
+        try:
+            directory = Path(raw).resolve(strict=True)
+        except (OSError,ValueError,RuntimeError) as exc:
+            raise ValueError(f'Каталог недоступний: {raw}') from exc
+        if not directory.is_dir():
+            raise ValueError(f'Шлях не є каталогом: {raw}')
+        resolved.append(str(directory))
+    if not resolved:
+        raise ValueError('Додай хоча б один дозволений каталог.')
+    return tuple(dict.fromkeys(resolved))
 
 
 def validate_workspace(path: Path) -> Path:

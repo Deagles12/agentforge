@@ -111,7 +111,7 @@ function startBlocker() {
   if (options.auth==='api' && !setup.anthropic_api_configured) return 'Встанови ANTHROPIC_API_KEY у середовищі AgentForge.';
   if (!$('prompt').value.trim()) return 'Введи завдання.';
   if (customMode.has(modelScope(coordinator)) && !options.model) return 'Вкажи власний ідентифікатор моделі.';
-  if (!$('consent').checked) return 'Підтвердь дозвіл на використання OpenRouter.';
+  if (!setup.openrouter_consent) return 'Дозволь безкоштовних воркерів OpenRouter у налаштуваннях.';
   if (requiresBilling(coordinator,options) && !options.api_approved) return 'Підтвердь платне використання для цієї сесії.';
   return '';
 }
@@ -164,6 +164,24 @@ function setConnection(text, tone) {
   $('connection').textContent = text;
   $('connection').dataset.tone = tone;
 }
+let standalone = false;
+$('native-standalone').onclick = () => {
+  standalone = !standalone;
+  $('native-standalone').setAttribute('aria-expanded',String(standalone));
+  $('compose').hidden = !standalone;
+  if (standalone) $('prompt').focus();
+};
+let nativeLoading = false;
+async function loadNativeSessions() {
+  if (page!=='overview' || nativeLoading) return;
+  nativeLoading=true;
+  try {
+    const rows=await api('native/sessions');
+    $('native-session-list').replaceChildren(...(rows.length ? rows.map(row=>element('p',
+      coordinatorName(row.coordinator)+' · '+row.project+' · '+num(row.active)+' активних · '+num(row.tasks?.completed)+' завершено'))
+      : [element('small','Активних нативних сесій немає.')]));
+  } finally {nativeLoading=false;}
+}
 function route(next, load = true) {
   page = next;
   $('main').dataset.view = next;
@@ -172,13 +190,14 @@ function route(next, load = true) {
     else button.removeAttribute('aria-current');
   }
   const shown = {
-    overview:['compose','system','overview-metrics','agents','session','overview-charts','secondary-charts','recent'],
+    overview:['native-sessions','system','overview-metrics','agents','session','overview-charts','secondary-charts','recent'],
     agents:['agents','agent-inspector'],tasks:['desk','tasks'],console:splitConsole?['desk','console','tasks','split']:['desk','console'],
     usage:['usage'],history:['history'],settings:['settings'],
   };
-  for (const id of ['compose','system','overview-metrics','agents','session','overview-charts','secondary-charts','recent','agent-inspector','desk','console','tasks','split','usage','history','settings']) {
+  for (const id of ['native-sessions','compose','system','overview-metrics','agents','session','overview-charts','secondary-charts','recent','agent-inspector','desk','console','tasks','split','usage','history','settings']) {
     $(id).hidden = !shown[next].includes(id);
   }
+  $('compose').hidden = next!=='overview' || !standalone;
   $('desk').classList.toggle('single',next!=='console' || !splitConsole);
   $('console-tasks').setAttribute('aria-pressed',String(splitConsole));
   if (next==='history') action(()=>loadHistory())();
@@ -257,7 +276,7 @@ async function refresh() {
     renderRunStatus();
     components();
     controls();
-    if (page === 'overview') updateOverview();
+    if (page === 'overview') { updateOverview(); loadNativeSessions().catch(error=>notice(error.message)); }
     if (page === 'usage') action(loadUsage)();
     if (page === 'agents' && Date.now()-lastAgentRefresh>=1500) {
       lastAgentRefresh = Date.now();
@@ -322,6 +341,11 @@ async function loadSetup(withDiagnostics = false) {
     setup.claude_authenticated?'Вхід підтверджено · '+setup.claude_auth_method:setup.claude_error || (setup.claude_installed?'Перевір вхід Claude':'CLI відсутній'),mcp].filter(Boolean).join(' · ');
   $('max-workers').value = setup.max_workers ?? '';
   $('retries').value = setup.retries ?? '';
+  $('openrouter-consent').checked = setup.openrouter_consent === true;
+  $('access-mode').value = setup.access_mode || 'workspace';
+  $('native-mode').value = setup.native_mode || 'auto';
+  $('access-paths').value = (setup.access_directories || []).join('\n');
+  $('access-mode').onchange();
   if (!workerSelectionDirty) $('allowed-models').value = (setup.allowed_models || []).join('\n');
   renderWorkerCatalog();
   $('run-worker-models').textContent = chosenWorkers().length ? chosenWorkers().join(' · ') : 'Автоматичний вибір безкоштовних воркерів';
@@ -412,7 +436,7 @@ $('compose').onsubmit = async event => {
   controls();
   try {
     const coordinator = $('coordinator').value;
-    await api('run',{task:$('prompt').value,approved:$('consent').checked,coordinator,
+    await api('run',{task:$('prompt').value,coordinator,
       options:coordinatorOptions(coordinator),max_workers:Number($('run-workers').value)});
     $('anthropic-approved').checked = false;
     feedback('Завдання прийнято. Очікується запуск координатора…','warn');
@@ -502,16 +526,19 @@ async function loadWorkerCatalog(force=false) {
 $('catalog-search').oninput=renderWorkerCatalog;
 $('catalog-filter').onchange=renderWorkerCatalog;
 $('catalog-reload').onclick=action(()=>loadWorkerCatalog(true));
+$('access-mode').onchange = () => { $('access-paths-label').hidden = $('access-mode').value!=='custom'; };
 $('save-settings').onclick = action(async () => {
   await api('settings',{
     max_workers:$('max-workers').valueAsNumber,retries:$('retries').valueAsNumber,
+    openrouter_consent:$('openrouter-consent').checked,native_mode:$('native-mode').value,access_mode:$('access-mode').value,
+    access_directories:$('access-paths').value.split('\n').map(value=>value.trim()).filter(Boolean),
     allowed_models:$('allowed-models').value.split('\n').map(value => value.trim()).filter(Boolean),
   });
   workerSelectionDirty = false;
   await loadSetup();
   notice('Налаштування збережено.');
 });
-for (const id of ['prompt','consent','anthropic-approved']) $(id).addEventListener('input', controls);
+for (const id of ['prompt','anthropic-approved']) $(id).addEventListener('input', controls);
 setInterval(() => {
   tickOverview();
   const run = status?.run;
@@ -521,6 +548,8 @@ setInterval(() => {
 },1000);
 
 historyRepeat(run=>{
+  standalone=true;
+  $('native-standalone').setAttribute('aria-expanded','true');
   route('overview');
   $('prompt').value=run.prompt;
   $('prompt').dispatchEvent(new Event('input'));
@@ -587,6 +616,7 @@ async function loadUsage() {
 }
 $('usage-run').onchange = action(loadUsage);
 route('overview');
+setInterval(()=>loadNativeSessions().catch(()=>{}),4000);
 refresh();
 const checkComponents = action(async () => {
   $('component-check').disabled = true;

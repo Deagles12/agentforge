@@ -25,6 +25,7 @@
 </nav>
 <main id="main">
   <p id="notice" role="status" hidden></p>
+  <section id="native-sessions" class="panel" hidden><div class="heading"><h2>Нативні сесії</h2><button type="button" id="native-standalone" aria-expanded="false">Окремий запуск</button></div><div id="native-session-list"></div></section>
   <form id="compose" class="panel compose-body">
     <div class="heading"><h1>Нове завдання</h1><small id="run-workspace"></small></div>
     <textarea id="prompt" rows="4" maxlength="24000" aria-label="Опиши завдання" aria-describedby="run-hint run-feedback" placeholder="Напиши, що потрібно зробити…"></textarea>
@@ -37,7 +38,6 @@
     </div>
     <small id="run-worker-models"></small>
     <label id="anthropic-consent" hidden><input id="anthropic-approved" type="checkbox"> <span id="anthropic-consent-text"></span></label>
-    <label class="consent"><input id="consent" type="checkbox"> Дозволяю передати потрібні файли безкоштовним воркерам OpenRouter.</label>
     <div class="heading"><small id="run-hint"></small><div class="row"><button id="stop" type="button" disabled>Зупинити</button><button id="start" class="primary" type="submit"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m10 8 6 4-6 4z"/></svg>Виконати</button></div></div>
     <p id="run-feedback" role="status" aria-live="polite" hidden></p>
     <div id="live-reply" hidden><h2>Відповідь координатора</h2><pre id="run-reply"></pre></div>
@@ -127,6 +127,9 @@
   </section>
   <section id="settings" class="panel" hidden>
     <div class="heading"><h1>Налаштування</h1></div>
+    <h2>Інтеграції</h2>
+    <label>Маршрутизація нативного чату <select id="native-mode"><option value="auto">Auto</option><option value="swarm">Swarm</option><option value="direct">Direct</option></select></label>
+    <small>Підключення через scripts/install-native.ps1. Після реєстрації відкрий новий чат у клієнті.</small>
     <label>Координатор за замовчуванням <select id="default-coordinator"><option value="codex">Codex</option><option value="claude">Claude Code</option></select></label>
     <fieldset class="coordinator-settings">
       <legend>Codex</legend>
@@ -145,7 +148,12 @@
       <div class="row"><button id="claude-model-list" type="button">Оновити моделі</button><small id="claude-model-status"></small><small id="claude-effort-status"></small></div>
       <small id="claude-limits">Ліміти підписки: недоступно</small>
     </fieldset>
+    <h2>Доступ координатора до файлів</h2>
+    <label>Режим <select id="access-mode"><option value="workspace">Workspace Only</option><option value="custom">Custom Access</option><option value="full">Full Access</option></select></label>
+    <label id="access-paths-label" hidden>Абсолютні шляхи до каталогів, по одному на рядок<textarea id="access-paths" rows="3" placeholder="D:\Projects"></textarea></label>
+    <small>Права Windows і дозволи CLI діють у всіх режимах. OpenRouter-воркери працюють у своїх Git worktree.</small>
     <h2>OpenRouter</h2>
+    <label class="consent"><input id="openrouter-consent" type="checkbox"> Постійно дозволяти передачу потрібних файлів проєкту безкоштовним воркерам OpenRouter.</label>
     <label for="key">Ключ OpenRouter</label>
     <div class="row"><input type="password" id="key" autocomplete="off" spellcheck="false" placeholder="Ключ OpenRouter"><button id="save-key">Зберегти</button></div>
     <div class="row"><button id="open-workspace">Відкрити робочу папку</button><button id="diagnostics">Перевірити підключення</button></div>

@@ -14,6 +14,12 @@ def main():
     sub=parser.add_subparsers(dest="command",required=True)
     sub.add_parser("gui",help="Open the local control panel")
     sub.add_parser("mcp",help="Run the Codex stdio MCP server")
+    native = sub.add_parser('native-mcp',help='Connect a native client to the running AgentForge service')
+    native.add_argument('coordinator',choices=('codex','claude'))
+    native.add_argument('--port',type=int,default=8765)
+    consent = sub.add_parser('project-consent',help='Set free OpenRouter worker consent for one Git project')
+    consent.add_argument('project',type=Path)
+    consent.add_argument('choice',choices=('allow','revoke'))
     web=sub.add_parser("web",help="Open the local browser dashboard")
     web.add_argument("--project",type=Path); web.add_argument("--port",type=int,default=8765)
     web.add_argument("--no-open",action="store_true")
@@ -23,6 +29,15 @@ def main():
     project=sub.add_parser("project",help="Select a local Git project");project.add_argument("path",type=Path)
     enqueue=sub.add_parser("enqueue",help="Add a worker task");enqueue.add_argument("title");enqueue.add_argument("prompt");enqueue.add_argument("--project",type=Path)
     args=parser.parse_args()
+    if args.command=='project-consent':
+        from .config import validate_workspace
+        from .runtime import project_settings
+        root = validate_workspace(args.project)
+        settings = project_settings(root)
+        settings.openrouter_consent = args.choice=='allow'
+        settings.save(root/'.agentforge'/'settings.json')
+        print(f'Free OpenRouter worker consent {args.choice}: {root}')
+        return
     if args.command=="gui":
         from .gui import main as gui_main
         gui_main();return
@@ -40,6 +55,20 @@ def main():
     if args.command=="mcp":
         from .mcp_server import main as mcp_main
         mcp_main();return
+    if args.command=='native-mcp':
+        from .mcp_server import TOOLS,main as mcp_main
+        from .native import Bridge
+        bridge = Bridge(args.coordinator,args.port)
+        tools = TOOLS + [{'name':'agentforge_result','description':'Read this session’s worktree diff, changed paths and validation result.',
+                          'inputSchema':{'type':'object','properties':{'task_id':{'type':'string'}},'required':['task_id']}}]
+        try:
+            mcp_main(bridge,tools)
+        finally:
+            try:
+                bridge.call('close',{})
+            except (OSError,ValueError):
+                pass
+        return
     if args.command=="models":
         models,error=discover_models()
         rows=[{"id":m.id,"provider":m.provider,"free":m.free} for m in models]

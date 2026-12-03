@@ -29,7 +29,8 @@ the actual worktree diffs. Do not share secrets, commit or push without user
 authorization, or overwrite unrelated uncommitted changes. Review, record actual
 acceptance with agentforge_review, integrate accepted changes, record the applied
 result using agentforge_integrated, and run relevant
-checks. If no eligible free worker is available, continue yourself where possible.
+checks. Never send files or context from additional local directories to workers.
+If no eligible free worker is available, continue yourself where possible.
 Respond in the user's language. Report what was verified and what remains.
 User request:
 """

@@ -343,3 +343,9 @@ main[data-view=overview]:not(:has(#notice:not([hidden]))) { grid-template-rows: 
 #model-catalog { display: grid; gap: 4px; max-height: 45vh; overflow: auto; }
 .catalog-model { display: flex; gap: 8px; align-items: start; padding: 6px 8px; border: 1px solid var(--line); border-radius: 5px; overflow-wrap: anywhere; }
 .catalog-model small { display: block; }
+#native-sessions { grid-column: 1 / -1; grid-row: 1; overflow-wrap: anywhere; }
+main[data-view=overview] { grid-template-areas: 'native native' 'notice notice' 'compose compose' 'system system' 'metrics metrics' 'swarm charts' 'session recent' 'secondary secondary'; }
+main[data-view=overview]:not(:has(#notice:not([hidden]))) { grid-template-rows: auto; }
+@media (max-width:1100px) {
+  main[data-view=overview] { grid-template-areas: 'native' 'notice' 'compose' 'system' 'metrics' 'swarm' 'charts' 'session' 'recent' 'secondary'; }
+}

@@ -24,6 +24,27 @@ class ObservedServer(ThreadingHTTPServer):
 
 
 class WebTests(unittest.TestCase):
+    def test_native_gateway_rejects_browser_origin_and_missing_token(self):
+        self.dashboard.native_token = 'fixture-secret'
+        payload = json.dumps({'session':'a'*32,'coordinator':'codex','name':'agentforge_status','args':{}})
+        self.assertEqual(self.request('POST','/api/native',payload,**{'Content-Type':'application/json'})[0],403)
+        headers = {'Authorization':'Bearer fixture-secret','Content-Type':'application/json'}
+        origin = f'http://127.0.0.1:{self.server.server_port}'
+        self.assertEqual(self.request('POST','/api/native',payload,Origin=origin,**headers)[0],403)
+        status,raw = self.request('POST','/api/native',payload,**headers)
+        self.assertEqual(status,400)
+        self.assertIn('agentforge_set_project',json.loads(raw)['error'])
+    def test_saved_openrouter_consent_allows_launch_without_checkbox(self):
+        self.dashboard.agent = Mock()
+        self.dashboard.agent.settings.openrouter_consent = True
+        headers = {'Origin':f'http://127.0.0.1:{self.server.server_port}',
+                   'X-AgentForge':'dashboard','Content-Type':'application/json'}
+        with patch.object(self.dashboard,'start_run') as start:
+            self.assertEqual(self.request('POST','/api/run',json.dumps({'task':'Example'}),**headers)[0],200)
+            start.assert_called_once_with('Example')
+            self.dashboard.agent.settings.openrouter_consent = False
+            self.assertEqual(self.request('POST','/api/run',json.dumps({'task':'Example'}),**headers)[0],400)
+
     def test_history_filters_full_prompt_but_returns_only_preview_until_selected(self):
         with tempfile.TemporaryDirectory() as folder:
             store = Store(Path(folder)/'state.sqlite3')

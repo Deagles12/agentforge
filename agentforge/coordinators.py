@@ -18,6 +18,7 @@ class CoordinatorOptions:
     model: str = ''
     effort: str = ''
     auth: str = 'account'
+    directories: tuple[str, ...] = ()
 
     @classmethod
     def read(cls, coordinator, data):
@@ -95,7 +96,8 @@ class CodexAdapter(CoordinatorAdapter):
             values['model_reasoning_effort']=options.effort
         flags = [part for key,value in values.items() for part in ('-c',key+'='+json.dumps(value))]
         model = ['--model',options.model] if options.model else []
-        return [executable,*flags,'-a','never','exec','--ignore-user-config','--json','--sandbox','workspace-write',*model,'-']
+        directories = [part for directory in options.directories for part in ('--add-dir',directory)]
+        return [executable,*flags,'-a','never','exec','--ignore-user-config','--json','--sandbox','workspace-write',*model,*directories,'-']
 
     def parse_event(self, run, event, tool_calls):
         kind = event.get('type')
@@ -194,6 +196,8 @@ class ClaudeAdapter(CoordinatorAdapter):
             flags.extend(('--model',options.model))
         if options.effort:
             flags.extend(('--effort',options.effort))
+        if options.directories:
+            flags.extend(('--add-dir',*options.directories))
         return claude_code.command(executable, config_path, env)+flags
 
     def parse_event(self, run, event, tool_calls):

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Added an authenticated loopback gateway for native Codex and Claude Code MCP clients, project-scoped session binding and worker result retrieval.
+- Made the standalone prompt form optional and added a native-session monitor.
+
 - Added separate Claude account and API model selectors, custom aliases, and model-specific effort hints.
 - Persisted live usage samples for coordinators and workers, with SSE refresh and filters by provider, model and agent.
 
