@@ -6,6 +6,7 @@ import os
 from subprocess import SubprocessError
 from pathlib import Path
 
+from .config import DEFAULT_PORT
 from .providers import discover_models
 from .runtime import get_project, service, set_project
 
@@ -17,17 +18,17 @@ def main():
     sub.add_parser("mcp",help="Run the Codex stdio MCP server")
     native = sub.add_parser('native-mcp',help='Connect a native client to the running AgentForge service')
     native.add_argument('coordinator',choices=('codex','claude','openrouter'))
-    native.add_argument('--port',type=int,default=8765)
+    native.add_argument('--port',type=int,default=DEFAULT_PORT)
     native.add_argument('--model')
     chat = sub.add_parser('openrouter-chat',help='Launch an interactive free OpenRouter coordinator')
     chat.add_argument('model',nargs='?')
     chat.add_argument('--project',type=Path)
-    chat.add_argument('--port',type=int,default=8765)
+    chat.add_argument('--port',type=int,default=DEFAULT_PORT)
     consent = sub.add_parser('project-consent',help='Set free OpenRouter worker consent for one Git project')
     consent.add_argument('project',type=Path)
     consent.add_argument('choice',choices=('allow','revoke'))
     web=sub.add_parser("web",help="Open the local browser dashboard")
-    web.add_argument("--project",type=Path); web.add_argument("--port",type=int,default=8765)
+    web.add_argument("--project",type=Path); web.add_argument("--port",type=int,default=DEFAULT_PORT)
     web.add_argument("--no-open",action="store_true")
     web.add_argument('--debug',action='store_true',help='Write local diagnostic logs')
     web.add_argument('--idle-exit',type=int,default=0,help='Stop after this many idle seconds (0 = never)')

@@ -22,7 +22,7 @@ import sys
 import time
 import tempfile
 from datetime import datetime
-from .config import access_directories, is_within
+from .config import DEFAULT_PORT, access_directories, is_within
 from dataclasses import replace
 import secrets
 from .native import NativeGateway, token_file
@@ -642,7 +642,7 @@ def exit_when_idle(http, dashboard, seconds):
             return
 
 
-def serve(project: Path | None = None, *, port: int = 8765, open_browser: bool = True, idle_exit: int = 0) -> None:
+def serve(project: Path | None = None, *, port: int = DEFAULT_PORT, open_browser: bool = True, idle_exit: int = 0) -> None:
     # The standard web interface always uses the persistent local workspace.
     # Keep the legacy CLI parameter compatible, but do not let it change the target.
     if project is not None:

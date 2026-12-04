@@ -60,7 +60,7 @@ cd agentforge
 .\Start-AgentForge.cmd
 ```
 
-Open the dashboard at **[http://127.0.0.1:8765](http://127.0.0.1:8765/)**.
+Open the dashboard at **[http://127.0.0.1:8766](http://127.0.0.1:8766/)**.
 
 ### 2. Configure your swarm
 
@@ -208,7 +208,7 @@ To start without opening a browser or use a different port:
 
 ```powershell
 .\Start-AgentForge.cmd --no-open
-.\Start-AgentForge.cmd --port 8766
+.\Start-AgentForge.cmd --port 8767
 ```
 
 Use the same port for native integrations and OpenRouter chat when changing the service port.

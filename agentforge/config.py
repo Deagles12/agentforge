@@ -7,6 +7,9 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 
+DEFAULT_PORT = 8766
+
+
 @dataclass
 class Settings:
     max_workers: int = 3

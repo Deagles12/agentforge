@@ -1,7 +1,7 @@
 param(
     [Parameter(Mandatory)][ValidateSet('codex','claude')][string]$Client,
     [ValidateSet('connect','status','disconnect')][string]$Action = 'connect',
-    [int]$Port = 8765,
+    [int]$Port = 8766,
     # Claude only: register for this one Git project (local scope), so the MCP process starts only in its sessions.
     [string]$Project
 )
