@@ -24,7 +24,8 @@ try {
     $python = (Get-Command python -ErrorAction Stop).Source
     $null = Invoke-Cli mcp get $name
     if ($LASTEXITCODE -ne 0) {
-        & $cli mcp add $name @scope --env "PYTHONPATH=$root" -- $python -X utf8 -m agentforge.cli native-mcp $Client --port $Port
+        # Quoted: PowerShell drops a bare -- when $cli is a .ps1 shim (npm installs).
+        & $cli mcp add $name @scope --env "PYTHONPATH=$root" '--' $python -X utf8 -m agentforge.cli native-mcp $Client --port $Port
         if ($LASTEXITCODE -ne 0) { throw 'MCP registration failed.' }
     }
     if ($Client -eq 'codex') {
