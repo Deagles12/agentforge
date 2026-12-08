@@ -2,16 +2,21 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import re
 import subprocess
 import sys
 import threading
 import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
+from typing import Callable
 
 from .config import Settings, is_within, validate_workspace, worker_environment
-from .db import Store
+from .db import Store, TERMINAL
+from .recovery import Attempt, Category, CooldownRegistry, Failure, RecoveryPolicy, classify_failure, plan_next
 from .credentials import read_key, redact
 from .providers import choose_model, discover_models, resolve_opencode
 from .routing import rank_models
@@ -19,6 +24,7 @@ from .diagnostics import trace
 from .process_tree import ProcessTree, WorkspaceLock
 
 SECRET_PATTERN=re.compile(r"(?is)(?:-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:api[_-]?key|access[_-]?token|client[_-]?secret|password)\s*[:=]\s*[^\s,;]{8,}|\bBearer\s+[A-Za-z0-9._~+/-]{16,}|\b(?:sk-[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,})\b)")
+RATE_LIMIT=re.compile(r"429|rate[-_ ]limit|free-models-per-day")
 TEST_MODULE=re.compile(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$")
 
 
@@ -121,6 +127,9 @@ class AgentForge:
         self.run_id = os.environ.get('AGENTFORGE_RUN_ID')
         self.openrouter_only = os.environ.get('AGENTFORGE_OPENROUTER_ONLY') == '1'
         self.stop_when_drained = False
+        self.policy = RecoveryPolicy.from_dict(self.settings.recovery)
+        self.cooldowns = CooldownRegistry(default_seconds=self.policy.cooldown_seconds)
+        self.delegation_check: Callable[[], str | None] | None = None
 
     def enqueue(self, title: str, prompt: str, depends_on: list[str] | None = None,
                 context: str = "", files: list[str] | None = None, tests: list[str] | None = None) -> str:
@@ -186,16 +195,19 @@ class AgentForge:
                 process.agentforge_tree.close()
 
     def _run_loop(self) -> None:
-        with ThreadPoolExecutor(max_workers=worker_slots(self.settings.max_workers)) as pool:
+        limit = worker_slots(self.settings.max_workers)
+        with ThreadPoolExecutor(max_workers=limit) as pool:
             futures = {}
             while not self._stop.is_set():
                 if self.store.get_control("queue", "running") == "running":
-                    slots = worker_slots(self.settings.max_workers) - len(futures)
+                    slots = limit - len(futures)
                     if slots > 0:
                         occupied = {slot for _, slot in futures.values()}
-                        available = iter(slot for slot in range(worker_slots(self.settings.max_workers))
-                                         if slot not in occupied)
-                        for task in self.store.claim_ready_tasks(worker_slots(self.settings.max_workers),self.run_id,available=slots):
+                        available = iter(slot for slot in range(limit) if slot not in occupied)
+                        resumed = [t for t in self.store.tasks(limit=limit,run_id=self.run_id,state='retry_wait',oldest=True)
+                                   if t['id'] not in self._running][:slots]
+                        claimed = self.store.claim_ready_tasks(limit,self.run_id,available=slots-len(resumed)) if slots>len(resumed) else []
+                        for task, resume in [(t,True) for t in resumed]+[(t,False) for t in claimed]:
                             if task["id"] in self._running:
                                 continue
                             self._running.add(task["id"])
@@ -207,7 +219,7 @@ class AgentForge:
                                 ('worker_role',self.settings.worker_roles),
                             ):
                                 task[key] = values[slot] if slot < len(values) else ''
-                            futures[pool.submit(self._run_task, task)] = (task["id"], slot)
+                            futures[pool.submit(self._run_task, task, resume)] = (task["id"], slot)
                     if self.stop_when_drained and not futures:
                         self.pause()
                         break
@@ -224,7 +236,7 @@ class AgentForge:
             for future in futures:
                 future.cancel()
 
-    def _run_task(self, task: dict) -> None:
+    def _probe(self) -> tuple[str, list[str], list]:
         env = worker_environment()
         executable = resolve_opencode(self.settings.opencode_command, env.get("PATH"))
         help_result = subprocess.run([executable, "run", "--help"], env=env, capture_output=True,
@@ -233,6 +245,14 @@ class AgentForge:
         models, discovery_error = discover_models(executable)
         if self.openrouter_only:
             models = [model for model in models if model.provider == 'openrouter' and model.free]
+        if not models:
+            raise RuntimeError(discovery_error or "OpenCode returned no models")
+        return executable, isolation_flags, models
+
+    def _worker_command(self, executable: str, flags: list[str], model_id: str, prompt: str) -> list[str]:
+        return [executable, "run", *flags, "--format", "json", "--model", model_id, "--", prompt]
+
+    def _candidates(self, task: dict, models: list) -> list[str]:
         fixed_model = task.get('configured_model')
         fallback_model = task.get('fallback_model')
         if fixed_model:
@@ -243,46 +263,198 @@ class AgentForge:
         elif self.settings.allowed_models:
             models = [model for model in models if model.id in self.settings.allowed_models]
         if not models:
-            raise RuntimeError(discovery_error or "OpenCode returned no models")
-        settings=self.settings
+            raise RuntimeError("OpenCode returned no models")
+        settings = self.settings
         # A configured hard budget requires a provider that is known to be free.
         if settings.budget_usd is not None and settings.allow_paid:
-            settings=Settings(max_workers=settings.max_workers,budget_usd=settings.budget_usd,allow_paid=False,
-                              preferred_providers=settings.preferred_providers,retries=settings.retries,
-                              opencode_command=settings.opencode_command)
-        ranked=rank_models(models,self.store.model_stats(),free_only=not settings.allow_paid)
-        candidates=[row["id"] for row in ranked]
-        if not candidates:candidates=[choose_model(models,settings).id]
+            settings = replace(settings, allow_paid=False)
+        ranked = rank_models(models,self.store.model_stats(),free_only=not settings.allow_paid)
         if self.store.model_stats() and ranked and ranked[0]["reviewed"]:
-            preferred=ranked[0]["id"]
-            candidates=[preferred]+[m.id for m in models if m.id!=preferred and (m.free or settings.allow_paid)]
+            first = ranked[0]["id"]
         else:
-            first=choose_model(models,settings).id
-            candidates=[first]+[m.id for m in models if m.id!=first and (m.free or settings.allow_paid)]
+            first = choose_model(models,settings).id
+        candidates = [first]+[m.id for m in models if m.id!=first and (m.free or settings.allow_paid)]
         if fixed_model:
-            candidates = pinned
-            if fixed_model not in candidates:
-                self.store.log(task['id'], 'WARNING', f'Model {fixed_model} unavailable; using {candidates[0]}')
-        elif fallback_model in candidates and len(candidates)>1:
+            if fixed_model not in pinned:
+                self.store.log(task['id'], 'WARNING', f'Model {fixed_model} unavailable; using {pinned[0]}')
+            return pinned
+        if fallback_model in candidates and len(candidates)>1:
             primary = next(model for model in candidates if model != fallback_model)
             candidates = [primary, fallback_model] + [model for model in candidates if model not in (primary, fallback_model)]
-        worktree = self.worktrees / task["id"]
-        if not is_within(worktree, self.workspace):
-            raise RuntimeError("Worktree path escaped selected workspace")
-        self.worktrees.mkdir(parents=True, exist_ok=True)
-        branch = "agentforge/" + task["id"]
-        if worktree.exists():
-            raise RuntimeError(f"Worktree already exists; inspect it before retrying: {worktree}")
-        base = subprocess.run(['git','-C',str(self.workspace),'rev-parse','HEAD'],capture_output=True,
-                              text=True,timeout=10,check=True).stdout.strip()
-        added = subprocess.run(["git", "-C", str(self.workspace), "worktree", "add", "-b", branch, str(worktree), base], capture_output=True, text=True, timeout=30)
-        if added.returncode:
-            raise RuntimeError(added.stderr.strip() or "Git worktree creation failed")
-        self.store.update_task(task["id"], status="running", worktree=str(worktree), attempts=0,base_commit=base)
+        return candidates
+
+    def _cancel_requested(self, task_id: str) -> bool:
+        with self.store.connect() as db:
+            row = db.execute("SELECT status,cancel_requested FROM tasks WHERE id=?",(task_id,)).fetchone()
+        return row is None or row['status'] == 'cancelled' or bool(row['cancel_requested'])
+
+    def _wait(self, task_id: str, until: float | None) -> str | None:
+        while True:
+            if self._stop.is_set():
+                return 'stop'
+            if self._cancel_requested(task_id):
+                return 'cancel'
+            if until is None or time.time() >= until:
+                return None
+            self._stop.wait(min(0.25, max(0.01, until - time.time())))
+
+    @staticmethod
+    def _has_changes(worktree: str | Path) -> bool:
+        out = subprocess.run(['git','-C',str(worktree),'status','--porcelain','--untracked-files=all'],
+                             capture_output=True,text=True,timeout=30).stdout
+        return bool(out.strip())
+
+    def _handoff(self, task_id: str, generation: int, reason: str, category: str) -> None:
+        reason = redact(' '.join(reason.split()))[:500]
+        attempts = [a for a in self.store.attempts(task_id) if a.get('worktree')]
+        chosen = next((a for a in reversed(attempts) if self._has_changes(a['worktree'])), attempts[-1] if attempts else None)
+        fields = {'error': reason}
+        if chosen:
+            fields['worktree'] = chosen['worktree']
+        self.store.update_task(task_id, generation=generation, **fields)
+        if self.store.mark_recovery_exhausted(task_id, generation, reason, category):
+            self.store.log(task_id, "ERROR", f"{reason}; local worktrees retained for inspection")
+
+    def cancel_task(self, task_id: str) -> str:
+        status = self.store.request_cancel(task_id)
+        with self._process_lock:
+            process = self._processes.get(task_id)
+        if process is not None and process.poll() is None:
+            process.agentforge_tree.close()
+        return status
+
+    def recovery_view(self, task_id: str) -> dict:
+        task = self.store.task(task_id)
+        attempts = task['attempts']
+        terminal = task['status'] in TERMINAL
+        return {'status': task['status'], 'owner': task['owner'], 'attempt': len(attempts),
+                'attempts_remaining': 0 if terminal else max(0, self.policy.max_attempts - len(attempts)),
+                'next_retry_at': task['next_retry_at'],
+                'fallback_allowed': task['status'] == 'recovery_exhausted' and task['owner'] == 'coordinator',
+                'fallback_reason': task['fallback_reason'], 'error_category': task['error_category'],
+                'attempts': attempts}
+
+    def _supervise(self, task_id, attempt_id, generation, process, model, usage, total):
+        """Watch one worker process; returns (verdict, exit code, output tail, rate-limit line)."""
+        policy = self.policy
+        lines: queue.Queue = queue.Queue()
+
+        def pump():
+            try:
+                for raw in process.stdout:
+                    lines.put(raw)
+            except (ValueError, OSError):
+                pass
+            lines.put(None)
+
+        reader = threading.Thread(target=pump, daemon=True)
+        reader.start()
+        tail: deque = deque(maxlen=20)
+        seen_usage: set = set()
+        verdict = rate_line = None
+        eof = progressed = False
+        began = last = beat = time.monotonic()
+        checked = 0.0
+        try:
+            while not eof and verdict is None:
+                try:
+                    raw = lines.get(timeout=0.25)
+                except queue.Empty:
+                    raw = ''
+                now = time.monotonic()
+                if raw is None:
+                    eof = True
+                elif raw.strip():
+                    safe_line = redact(raw.rstrip())
+                    tail.append(safe_line)
+                    try:
+                        event = json.loads(safe_line)
+                    except ValueError:
+                        event = None
+                    category = event.get('type') if isinstance(event,dict) and isinstance(event.get('type'),str) else None
+                    if category=='retry' and RATE_LIMIT.search(safe_line.lower()):
+                        verdict, rate_line = 'rate', safe_line
+                    if category=='error':
+                        error = event.get('error') or {}
+                        data = error.get('data') if isinstance(error,dict) else None
+                        status = data.get('statusCode') if isinstance(data,dict) else None
+                        trace('worker.provider_error',task_id=task_id,status=status if type(status) is int else None)
+                    if category=='step_finish':
+                        step = (event.get('part') or {}).get('id')
+                        if not step or step not in seen_usage:
+                            if step:
+                                seen_usage.add(step)
+                            delta = {key:value for key,value in parse_usage_events([safe_line],include_cache=True).items() if value is not None}
+                            for metric,value in delta.items():
+                                usage[metric] = (usage.get(metric) or 0)+value
+                                total[metric] = (total.get(metric) or 0)+value
+                            if delta:
+                                self.store.record_usage(total,task_id=task_id,provider=model.split('/')[0],model=model)
+                    level = {'error':'ERROR','warning':'WARNING'}.get(category,'INFO')
+                    self.store.log(task_id,level,safe_line)
+                    if category and category not in ('retry','error'):
+                        progressed, last = True, now
+                        if now-beat > 5:
+                            beat = now
+                            if not self.store.heartbeat(attempt_id,generation):
+                                verdict = 'stale'
+                if verdict is None and now-checked >= 0.5:
+                    checked = now
+                    if self._stop.is_set() or self._cancel_requested(task_id):
+                        verdict = 'cancel'
+                if verdict is None:
+                    if now-began > policy.exec_timeout:
+                        verdict = 'exec'
+                    elif not progressed and now-began > policy.startup_timeout:
+                        verdict = 'startup'
+                    elif progressed and now-last > policy.idle_timeout:
+                        verdict = 'idle'
+            if verdict is not None:
+                process.agentforge_tree.close()
+            try:
+                code = process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.agentforge_tree.close()
+                code = process.wait()
+        finally:
+            process.agentforge_tree.close()
+            reader.join(timeout=2)
+            process.stdout.close()
+            with self._process_lock:
+                self._processes.pop(task_id,None)
+        return verdict, code, list(tail), rate_line
+
+    def _failure(self, task, verdict, code, tail, rate_line, worktree) -> Failure | None:
+        if self._stop.is_set() or self._cancel_requested(task['id']):
+            return Failure(Category.CANCELLED,None,'')
+        output = '\n'.join(tail)
+        if verdict == 'rate':
+            return classify_failure(1,rate_line)
+        if verdict in ('startup','idle','exec'):
+            return classify_failure(1,output,timeout_kind=verdict)
+        if code:
+            return classify_failure(code,output)
+        if task.get('task_kind','code_change') == 'code_change' and not self._has_changes(worktree):
+            return Failure(Category.INVALID_RESULT,None,'Worker exited 0 without changing any files')
+        return None
+
+    def _run_task(self, task: dict, resume: bool = False) -> None:
+        task_id, policy, store = task['id'], self.policy, self.store
+        state = store.task(task_id)
+        generation = state['generation']
+        try:
+            executable, isolation_flags, models = self._probe()
+            candidates = self._candidates(task, models)
+            base = state['base_commit'] or subprocess.run(['git','-C',str(self.workspace),'rev-parse','HEAD'],capture_output=True,
+                                                          text=True,timeout=10,check=True).stdout.strip()
+        except Exception as exc:
+            self._handoff(task_id,generation,f'fatal: {Category.CONFIG_FATAL.value}: {exc}',Category.CONFIG_FATAL.value)
+            return
+        pinned_fallback = task.get('fallback_model') if task.get('fallback_model') in candidates else None
         if task.get('worker_name') or task.get('worker_role'):
             label = task.get('worker_name') or 'Worker'
             role = task.get('worker_role')
-            self.store.log(task['id'], 'INFO', f'Assigned to {label}' + (f' ({role})' if role else ''))
+            store.log(task_id, 'INFO', f'Assigned to {label}' + (f' ({role})' if role else ''))
         prompt = (
             "You are an independent coding worker. Work only in this repository. "
             "Do not push, publish, or access files outside this workspace. Do not invoke AgentForge or recursively spawn workers. "
@@ -293,93 +465,136 @@ class AgentForge:
             ("\n\nRelevant context (concise):\n"+task["context"] if task.get("context") else "")+
             ("\n\nFiles in scope:\n"+"\n".join("- "+p for p in json.loads(task.get("files_json") or "[]")) if task.get("files_json") else "")
         )
-        usage = {}
-        last_error = None
-        max_attempts=1+settings.retries
-        for attempt in range(max_attempts):
-            model_id=candidates[attempt % len(candidates)]
-            self.store.update_task(task["id"],model=model_id,attempts=attempt+1)
-            self.store.log(task["id"],"INFO",f"Attempt {attempt+1}/{max_attempts} with {model_id}")
-            command = [executable, "run", *isolation_flags, "--format", "json", "--model", model_id, "--", prompt]
-            attempt_env = env.copy()
-            if model_id.startswith("openrouter/"):
+        rows = store.attempts(task_id)
+        history = [Attempt(r['number'],r['model'],_category(r['category']),r['started_at'],r['ended_at'] or r['started_at']) for r in rows]
+        total: dict = {}
+        for row in rows:
+            for key, value in (row['usage'] or {}).items():
+                total[key] = (total.get(key) or 0)+value
+        recovery_started = state['recovery_started_at']
+        model = state['model'] if resume and state['model'] in candidates else next(
+            (c for c in candidates if not self.cooldowns.is_open(f'model:{c}')),candidates[0])
+        wait_until = state['next_retry_at'] if resume else None
+        waited = resume
+        while True:
+            gate = self._wait(task_id,wait_until)
+            if gate == 'stop':
+                if not waited:
+                    store.update_task(task_id,status='cancelled',force=True)
+                return
+            if gate == 'cancel':
+                store.update_task(task_id,status='cancelled',force=True)
+                return
+            blocked = self.delegation_check() if self.delegation_check else None
+            if blocked:
+                self._handoff(task_id,generation,f'fatal: permission: {blocked}',Category.AUTH.value)
+                return
+            number = len(history)+1
+            suffix = '' if number == 1 else f'-a{number}'
+            worktree = self.worktrees / (task_id+suffix)
+            try:
+                if not is_within(worktree, self.workspace):
+                    raise RuntimeError("Worktree path escaped selected workspace")
+                self.worktrees.mkdir(parents=True, exist_ok=True)
+                if worktree.exists():
+                    raise RuntimeError(f"Worktree already exists; inspect it before retrying: {worktree}")
+                added = subprocess.run(["git","-C",str(self.workspace),"worktree","add","-b","agentforge/"+task_id+suffix,str(worktree),base],
+                                       capture_output=True,text=True,timeout=30)
+                if added.returncode:
+                    raise RuntimeError(added.stderr.strip() or "Git worktree creation failed")
+            except Exception as exc:
+                self._handoff(task_id,generation,f'fatal: {Category.CONFIG_FATAL.value}: {exc}',Category.CONFIG_FATAL.value)
+                return
+            try:
+                attempt = store.begin_attempt(task_id,model,worktree=str(worktree),base_commit=base)
+            except ValueError:
+                return
+            attempt_id, generation = attempt['attempt_id'], attempt['generation']
+            store.update_task(task_id,generation=generation,status='running',error=None)
+            store.log(task_id,"INFO",f"Attempt {number}/{policy.max_attempts} with {model}")
+            env = worker_environment()
+            if model.startswith("openrouter/"):
                 key = read_key()
                 if key:
-                    attempt_env["OPENROUTER_API_KEY"] = key
+                    env["OPENROUTER_API_KEY"] = key
+            usage: dict = {}
+            command = self._worker_command(executable,isolation_flags,model,prompt)
+            process = spawn_error = None
             with self._process_lock:
-                if self._stop.is_set():
-                    self.store.update_task(task['id'],status='cancelled')
-                    return
-                process=launch_worker(command,worktree,attempt_env)
-                self._processes[task['id']]=process
-                self.store.update_task(task['id'],worker_pid=process.pid)
-            try:
-                seen_usage = set()
-                for line in process.stdout:
-                    safe_line = redact(line.rstrip())
+                if not self._stop.is_set():
                     try:
-                        event = json.loads(safe_line)
-                    except ValueError:
-                        event = None
-                    category = event.get('type') if isinstance(event,dict) else None
-                    if category=='error':
-                        error = event.get('error') or {}
-                        data = error.get('data') if isinstance(error,dict) else None
-                        status = data.get('statusCode') if isinstance(data,dict) else None
-                        trace('worker.provider_error',task_id=task['id'],attempt=attempt+1,
-                              status=status if type(status) is int else None)
-                    if category=='step_finish':
-                        step = (event.get('part') or {}).get('id')
-                        if not step or step not in seen_usage:
-                            if step:
-                                seen_usage.add(step)
-                            delta = {key:value for key,value in parse_usage_events([safe_line],include_cache=True).items() if value is not None}
-                            for metric,value in delta.items():
-                                usage[metric] = (usage.get(metric) or 0)+value
-                            if delta:
-                                self.store.record_usage(usage,task_id=task['id'],provider=model_id.split('/')[0],model=model_id)
-                    level = {'error':'ERROR','warning':'WARNING'}.get(category,'INFO')
-                    self.store.log(task['id'],level,safe_line)
-                code=process.wait()
-            finally:
-                process.stdout.close()
-                with self._process_lock:
-                    self._processes.pop(task['id'],None)
-                    process.agentforge_tree.close()
-            if code==0:break
-            last_error=f"OpenCode exited with code {code}"
-            if self._stop.is_set():break
-        self.store.record_usage(usage,task_id=task['id'],provider=model_id.split('/')[0],model=model_id,final=True)
-        if self._stop.is_set():
-            self.store.update_task(task['id'],status='cancelled')
-            return
-        if code:
-            self.store.update_task(task["id"],status="failed",error=last_error or "Worker stopped")
-            self.store.log(task["id"],"ERROR",f"{last_error or 'Worker stopped'}; local worktree retained for inspection")
-        else:
-            modules=json.loads(task.get("tests_json") or "[]")
-            if modules:
-                self.store.update_task(task['id'],status='testing')
-                try:
-                    result=run_validation(worktree,modules,on_start=lambda process:self._register_validation(task['id'],process))
-                    if self._stop.is_set():
-                        self.store.update_task(task['id'],status='cancelled')
-                        return
-                    output=redact((result.stdout+"\n"+result.stderr).strip())
-                    self.store.log(task["id"],"INFO",output or "Host-side unittest validation produced no output")
-                    if result.returncode:
-                        self.store.record_validation(task["id"],"failed")
-                        self.store.update_task(task["id"],status="validation_failed",error=f"Validation failed with exit code {result.returncode}")
-                        self.store.log(task["id"],"ERROR","Validation failed; Codex review is required before retry")
-                        return
-                    self.store.record_validation(task["id"],"passed")
-                except subprocess.TimeoutExpired:
-                    self.store.record_validation(task["id"],"failed")
-                    self.store.update_task(task["id"],status="validation_failed",error="Validation timed out after 180 seconds")
-                    self.store.log(task["id"],"ERROR","Validation timed out; no automatic model retry was made")
+                        process = launch_worker(command,worktree,env)
+                        self._processes[task_id] = process
+                    except OSError as exc:
+                        spawn_error = str(exc)
+            if process is None:
+                verdict, code, tail, rate_line = ('spawn' if spawn_error else 'cancel'), None, [spawn_error or ''], None
+            else:
+                store.update_task(task_id,generation=generation,worker_pid=process.pid)
+                verdict, code, tail, rate_line = self._supervise(task_id,attempt_id,generation,process,model,usage,total)
+            if verdict == 'stale':
+                return
+            failure = (Failure(Category.CONFIG_FATAL,None,tail[0]) if verdict == 'spawn'
+                       else self._failure(task,verdict,code,tail,rate_line,worktree))
+            store.record_usage(total,task_id=task_id,provider=model.split('/')[0],model=model,final=True)
+            detail = redact(failure.detail) if failure else None
+            if failure is None:
+                self.cooldowns.record_success(f'model:{model}')
+                store.finish_attempt(attempt_id,generation,exit_code=code,usage=usage or None)
+                break
+            history.append(Attempt(number,model,failure.category,time.time(),time.time()))
+            if failure.category is Category.CANCELLED:
+                store.finish_attempt(attempt_id,generation,exit_code=code,category=failure.category.value,error=detail,usage=usage or None)
+                store.update_task(task_id,status='cancelled',force=True)
+                return
+            now = time.time()
+            recovery_started = recovery_started or now
+            decision = plan_next(history,failure,candidates,policy,self.cooldowns,first_failure_at=recovery_started,
+                                 now=now,pinned_fallback=pinned_fallback)
+            retry_at = now+decision.delay if decision.action in ('retry','switch') else None
+            store.finish_attempt(attempt_id,generation,exit_code=code,category=failure.category.value,error=detail,
+                                 usage=usage or None,next_retry_at=retry_at,fallback_reason=decision.reason)
+            if retry_at is None:
+                why = (f'fatal: {failure.category.value}: {detail}' if decision.action == 'fatal'
+                       else f'exhausted: {decision.reason}')
+                self._handoff(task_id,generation,why,failure.category.value)
+                return
+            if not store.mark_retry_wait(task_id,generation,next_retry_at=retry_at,category=failure.category.value,
+                                         error=detail,recovery_started_at=recovery_started):
+                return
+            store.update_task(task_id,generation=generation,model=decision.model)
+            store.log(task_id,"WARNING",f"{decision.reason}; next attempt on {decision.model} in {decision.delay:.1f}s")
+            model, wait_until, waited = decision.model, retry_at, True
+        modules=json.loads(task.get("tests_json") or "[]")
+        if modules:
+            store.update_task(task_id,generation=generation,status='testing')
+            try:
+                result=run_validation(worktree,modules,on_start=lambda process:self._register_validation(task_id,process))
+                if self._stop.is_set():
+                    store.update_task(task_id,status='cancelled')
                     return
-                finally:
-                    with self._process_lock:
-                        self._processes.pop(task['id'],None)
-            self.store.update_task(task["id"],status="completed",error=None)
-            self.store.log(task["id"],"INFO","Worker and requested validation completed; changes remain in its local worktree for Codex review")
+                output=redact((result.stdout+"\n"+result.stderr).strip())
+                store.log(task_id,"INFO",output or "Host-side unittest validation produced no output")
+                if result.returncode:
+                    store.record_validation(task_id,"failed")
+                    store.update_task(task_id,status="validation_failed",error=f"Validation failed with exit code {result.returncode}")
+                    store.log(task_id,"ERROR","Validation failed; Codex review is required before retry")
+                    return
+                store.record_validation(task_id,"passed")
+            except subprocess.TimeoutExpired:
+                store.record_validation(task_id,"failed")
+                store.update_task(task_id,status="validation_failed",error="Validation timed out after 180 seconds")
+                store.log(task_id,"ERROR","Validation timed out; no automatic model retry was made")
+                return
+            finally:
+                with self._process_lock:
+                    self._processes.pop(task_id,None)
+        store.update_task(task_id,generation=generation,status="completed",error=None)
+        store.log(task_id,"INFO","Worker and requested validation completed; changes remain in its local worktree for Codex review")
+
+
+def _category(value: str | None) -> Category | None:
+    try:
+        return Category(value) if value else None
+    except ValueError:
+        return None

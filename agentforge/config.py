@@ -6,6 +6,8 @@ import subprocess
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from .recovery import RecoveryPolicy
+
 
 @dataclass
 class Settings:
@@ -27,10 +29,12 @@ class Settings:
     worker_fallbacks: tuple[str, ...] = ()
     worker_names: tuple[str, ...] = ()
     worker_roles: tuple[str, ...] = ()
+    recovery: dict | None = None
 
     def __post_init__(self):
         self.max_workers = max(1, min(5, int(self.max_workers)))
         self.retries = max(0, min(2, int(self.retries)))
+        RecoveryPolicy.from_dict(self.recovery)
 
     @classmethod
     def load(cls, path: Path | None = None) -> "Settings":
