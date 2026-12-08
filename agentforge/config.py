@@ -8,6 +8,7 @@ import tempfile
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from .isolation import ACCESS_MODES, ISOLATION_MODES, git_env
 from .recovery import RecoveryPolicy
 
 SECRET_PATTERN=re.compile(r"(?is)(?:-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:api[_-]?key|access[_-]?token|client[_-]?secret|password)\s*[:=]\s*[^\s,;]{8,}|\bBearer\s+[A-Za-z0-9._~+/-]{16,}|\b(?:sk-[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,})\b)")
@@ -53,8 +54,13 @@ class Settings:
     worker_harnesses: tuple[str, ...] = ()
     openai_base_url: str = ''
     worker_limits: dict | None = None
+    worker_isolation: str = 'best_effort'
 
     def __post_init__(self):
+        if self.worker_isolation not in ISOLATION_MODES:
+            raise ValueError(f"worker_isolation must be one of {ISOLATION_MODES}")
+        if self.access_mode not in ACCESS_MODES:
+            raise ValueError(f"access_mode must be one of {ACCESS_MODES}")
         if self.dependency_ready not in ('integrated','completed'):
             raise ValueError("dependency_ready must be 'integrated' or 'completed'")
         self.max_workers = max(1, min(5, int(self.max_workers)))
@@ -143,12 +149,23 @@ def is_within(path: Path, root: Path) -> bool:
         return False
 
 
-def worker_environment() -> dict[str, str]:
-    # Keep Windows runtime paths but do not forward API keys or arbitrary secrets.
-    env = {k: v for k, v in os.environ.items()
-           if k.casefold() in {"path", "systemroot", "windir", "comspec", "userprofile", "appdata",
-                               "localappdata", "programdata", "homedrive", "homepath", "temp", "tmp",
-                               "codex_home", "opencode_config", "opencode_config_dir"}}
+def worker_environment(home: Path | None = None) -> dict[str, str]:
+    """Allowlisted env: no API keys or tokens. Windows needs PATH, SystemRoot/windir, COMSPEC, TEMP/TMP and ProgramData
+    to run anything, so those stay. With `home`, profile-based credential stores (USERPROFILE, APPDATA, CODEX_HOME,
+    opencode config) are replaced by an empty scratch tree; harnesses that need their real config must pass None."""
+    keep = {"path", "systemroot", "windir", "comspec", "programdata", "homedrive", "temp", "tmp"}
+    profile = {"userprofile", "appdata", "localappdata", "homepath", "codex_home", "opencode_config", "opencode_config_dir"}
+    env = {k: v for k, v in os.environ.items() if k.casefold() in keep or (home is None and k.casefold() in profile)}
+    if home is not None:
+        home = Path(home)
+        drive, tail = os.path.splitdrive(str(home))
+        (home / "AppData" / "Roaming").mkdir(parents=True, exist_ok=True)
+        (home / "AppData" / "Local").mkdir(parents=True, exist_ok=True)
+        env.update(USERPROFILE=str(home), HOME=str(home), HOMEPATH=tail, APPDATA=str(home / "AppData" / "Roaming"),
+                   LOCALAPPDATA=str(home / "AppData" / "Local"))
+        if drive:
+            env["HOMEDRIVE"] = drive
+    env = git_env(env)
     env["AGENTFORGE_WORKER"] = "1"
     # A worker must not inherit parent MCP registrations that could recurse.
     env["AGENTFORGE_MCP_DISABLED"] = "1"

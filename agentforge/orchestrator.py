@@ -21,6 +21,7 @@ from .db import Store, TERMINAL
 from .recovery import Attempt, Category, CooldownRegistry, Failure, RecoveryPolicy, classify_failure, plan_next
 from .credentials import read_key, redact
 from .providers import choose_model, discover_models, resolve_opencode
+from .isolation import blocker, git_run, is_link, isolation_report, unsafe_git_config, workspace_problem, worktree_problem
 from .adapters import LaunchSpec, OpenCodeAdapter, get_adapter
 from .context import ContextBuilder
 try:
@@ -41,8 +42,7 @@ def worker_slots(value: int) -> int:
 
 def compute_acceptance(worktree: Path, base: str | None, files: list[str]) -> dict:
     """Paths the worker changed (committed, modified or untracked) and those outside the declared scope."""
-    git = ['git','-C',str(worktree)]
-    status = subprocess.run([*git,'status','--porcelain=v1','-z','--untracked-files=all'],capture_output=True,text=True,
+    status = git_run(worktree,'status','--porcelain=v1','-z','--untracked-files=all',capture_output=True,text=True,
                             encoding='utf-8',errors='replace',timeout=30).stdout.split('\0')
     changed, untracked, index = set(), set(), 0
     while index < len(status):
@@ -58,7 +58,7 @@ def compute_acceptance(worktree: Path, base: str | None, files: list[str]) -> di
             changed.add(status[index])
             index += 1
     if base:
-        diff = subprocess.run([*git,'diff','--name-only','-z',base,'HEAD'],capture_output=True,text=True,
+        diff = git_run(worktree,'diff','--name-only','-z',base,'HEAD',capture_output=True,text=True,
                               encoding='utf-8',errors='replace',timeout=30)
         changed.update(path for path in diff.stdout.split('\0') if path)
     scope = [entry.replace('\\','/') for entry in files]
@@ -142,10 +142,15 @@ class AgentForge:
                 if os.path.commonpath([key,self._workspace_key]) != self._workspace_key:
                     raise RuntimeError("Worktree path escaped selected workspace")
                 self.worktrees.mkdir(parents=True, exist_ok=True)
+                problem = workspace_problem(self.workspace) or ('worktrees directory is a symlink or junction' if is_link(self.worktrees) else None)
+                if problem:
+                    raise RuntimeError(f"Workspace refused: {problem}")
+                if keys := unsafe_git_config(self.workspace):
+                    raise RuntimeError("Workspace refused: git config that can execute code: " + ', '.join(keys[:5]))
                 if worktree.exists():
                     raise RuntimeError(f"Worktree already exists; inspect it before retrying: {worktree}")
-                added = subprocess.run(["git","-C",str(self.workspace),"worktree","add","-b","agentforge/"+name,str(worktree),base],
-                                       capture_output=True,text=True,timeout=30)
+                added = git_run(self.workspace,"worktree","add","-b","agentforge/"+name,str(worktree),base,
+                                capture_output=True,text=True,timeout=30)
                 if added.returncode:
                     raise RuntimeError(added.stderr.strip() or "Git worktree creation failed")
                 return
@@ -357,11 +362,10 @@ class AgentForge:
     @staticmethod
     def _has_changes(worktree: str | Path, base: str | None = None) -> bool:
         """Uncommitted files or, when `base` is known, a commit made in the worktree."""
-        git = ['git','-C',str(worktree)]
-        out = subprocess.run([*git,'status','--porcelain','--untracked-files=all'],capture_output=True,text=True,timeout=30).stdout
+        out = git_run(worktree,'status','--porcelain','--untracked-files=all',capture_output=True,text=True,timeout=30).stdout
         if out.strip() or not base:
             return bool(out.strip())
-        head = subprocess.run([*git,'rev-parse','HEAD'],capture_output=True,text=True,timeout=10)
+        head = git_run(worktree,'rev-parse','HEAD',capture_output=True,text=True,timeout=10)
         return head.returncode == 0 and head.stdout.strip() != base
 
     def _handoff(self, task_id: str, generation: int, reason: str, category: str) -> None:
@@ -506,6 +510,8 @@ class AgentForge:
     def _failure(self, task, verdict, code, tail, rate_line, worktree, base=None, signal=()) -> Failure | None:
         if self._stop.is_set() or self._cancel_requested(task['id']):
             return Failure(Category.CANCELLED,None,'')
+        if problem := worktree_problem(worktree):  # first: git itself may follow a junction out of the tree
+            return Failure(Category.INVALID_RESULT,None,'Scope violation: '+problem)
 
         def classify(exit_code, lines, **kw):
             failure = classify_failure(exit_code,'\n'.join(lines),**kw)
@@ -576,6 +582,10 @@ class AgentForge:
                 return
             self._handoff(task_id,generation,f'fatal: {Category.CONFIG_FATAL.value}: {exc}',Category.CONFIG_FATAL.value)
             return
+        refusal = blocker(self.settings,'worker',confined=getattr(adapter,'file_tools_confined',False))
+        if refusal:
+            self._handoff(task_id,generation,f'fatal: {refusal}',Category.CONFIG_FATAL.value)
+            return
         pinned_fallback = task.get('fallback_model') if task.get('fallback_model') in candidates else None
         if task.get('worker_name') or task.get('worker_role'):
             label = task.get('worker_name') or 'Worker'
@@ -615,6 +625,8 @@ class AgentForge:
             worktree = self.worktrees / (task_id+suffix)
             try:
                 self._create_worktree(task_id+suffix,worktree,base)
+                if problem := worktree_problem(worktree):
+                    raise RuntimeError('Worktree refused: '+problem)
             except Exception as exc:
                 self._handoff(task_id,generation,f'fatal: {Category.CONFIG_FATAL.value}: {exc}',Category.CONFIG_FATAL.value)
                 return
@@ -625,12 +637,15 @@ class AgentForge:
             attempt_id, generation = attempt['attempt_id'], attempt['generation']
             store.update_task(task_id,generation=generation,status='running',error=None)
             store.log(task_id,"INFO",f"Attempt {number}/{policy.max_attempts} with {model}")
+            report = isolation_report(self.settings.worker_isolation,confined_tools=getattr(adapter,'file_tools_confined',False),
+                                      home_scrubbed=getattr(adapter,'scratch_home',False),validation=bool(task.get('tests_json') and task['tests_json'] != '[]'))
+            store.log(task_id,'INFO','Isolation (verified checks, not a sandbox): '+json.dumps(report))
             caps = adapter.capabilities()
             store.log(task_id,'INFO',f"Harness {adapter.name}: enforced {', '.join(k for k,v in caps.items() if v) or 'none'}; "
                       f"not enforced {', '.join(k for k,v in caps.items() if not v) or 'none'}")
             prompt = builder.build(task,base=base,capabilities=caps,limits=limits,
                                    attempts=[r for r in store.attempts(task_id) if r['number'] > floor and r['category']])
-            env = worker_environment()
+            env = worker_environment(self.root/'worker-home'/task_id if getattr(adapter,'scratch_home',False) else None)
             if model.startswith("openrouter/"):
                 key = read_key()
                 if key:
@@ -693,6 +708,11 @@ class AgentForge:
             if acceptance['scope_violations']:
                 store.log(task_id,'WARNING','Changes outside the declared scope: '+', '.join(acceptance['scope_violations'][:20]))
         modules=json.loads(task.get("tests_json") or "[]")
+        if modules and (refusal := blocker(self.settings,'validation')):
+            store.record_validation(task_id,'skipped')
+            store.log(task_id,'WARNING',f'Validation not run: {refusal}')
+            store.update_task(task_id,generation=generation,status='blocked',error=refusal)
+            return
         if modules:
             store.update_task(task_id,generation=generation,status='testing')
             try:

@@ -71,6 +71,8 @@ def check_base_url(url: str) -> str:
 
 class OpenCodeAdapter:
     name = 'opencode'
+    file_tools_confined = False  # OpenCode has its own shell/file tools; AgentForge cannot confine them
+    scratch_home = False  # needs the real profile for its config
 
     def probe(self, env):
         return AdapterInfo(self.name, True)
@@ -127,6 +129,8 @@ class OpenCodeAdapter:
 class _DirectAdapter(OpenCodeAdapter):
     """Runs agentforge.direct_worker as a child process that prints OpenCode-shaped event lines."""
     experimental = True
+    file_tools_confined = True  # direct_worker.Sandbox path checks, no shell tool
+    scratch_home = True
     needs_key = True
 
     url = ''

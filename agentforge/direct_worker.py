@@ -16,8 +16,8 @@ from pathlib import Path
 
 from .config import DEFAULT_LIMITS
 from .credentials import redact
+from .isolation import FORBIDDEN, bad_part, is_link, walk_files, workspace_problem
 
-FORBIDDEN = {'.git', '.agentforge'}
 OUTPUT_CAP = 6000
 MAX_FILES_WRITTEN = 20
 MAX_WRITE_CHARS = 200_000
@@ -42,27 +42,31 @@ class Denied(Exception):
 class Sandbox:
     def __init__(self, root: Path, scope: list[str]):
         self.root = root.resolve()
+        self.problem = workspace_problem(self.root)
         self.scope = [entry.replace('\\', '/') for entry in scope]
         self.written: set[str] = set()
         self.seen: dict[str, str] = {}
 
     def resolve(self, raw) -> tuple[Path, str]:
+        if self.problem:
+            raise Denied('denied: out of scope (' + self.problem + ')')
         if not isinstance(raw, str) or not raw or '\0' in raw or ':' in raw or Path(raw).is_absolute() or raw[0] in '/\\':
             raise Denied('denied: out of scope (path must be relative)')
-        rel = raw.replace('\\', '/')
-        parts = [part for part in rel.split('/') if part not in ('', '.')]
-        if '..' in parts or any(part.casefold() in FORBIDDEN for part in parts):
+        parts = [part for part in raw.replace('\\', '/').split('/') if part not in ('', '.')]
+        if '..' in parts or any(bad_part(part) for part in parts):
             raise Denied('denied: out of scope (path not allowed)')
         current = self.root
         for part in parts:
             current = current / part
-            if os.path.islink(current):
-                raise Denied('denied: out of scope (symlink)')
+            if is_link(current):
+                raise Denied('denied: out of scope (symlink or junction)')
         try:
-            current.resolve().relative_to(self.root)
+            real = Path(os.path.realpath(current)).relative_to(self.root)
         except (ValueError, OSError):
             raise Denied('denied: out of scope (escapes the worktree)') from None
-        return current, '/'.join(parts)
+        if any(bad_part(part) for part in real.parts):  # 8.3 short names such as GIT~1 only show up after resolving
+            raise Denied('denied: out of scope (path not allowed)')
+        return current, '' if real.parts == () else real.as_posix()
 
     def writable(self, rel: str) -> bool:
         return not self.scope or any(rel.startswith(entry) if entry.endswith('/') else rel == entry for entry in self.scope)
@@ -91,6 +95,8 @@ class Sandbox:
                     raise Denied('denied: out of scope (too many files written)')
                 if path.is_dir():
                     return 'error: path is a directory'
+                if path.exists() and path.stat().st_nlink > 1:
+                    raise Denied('denied: out of scope (hard-linked file)')
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(content, encoding='utf-8', newline='')
                 self.written.add(rel)
