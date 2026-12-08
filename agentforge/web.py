@@ -26,7 +26,14 @@ from .config import access_directories, is_within
 from dataclasses import replace
 import secrets
 from .native import NativeGateway, token_file
-from .projects import recover_all
+from .projects import known, recover_all
+from .recovery import RecoveryPolicy
+from .adapters import _REGISTRY as HARNESSES
+from .config import Settings, worker_limits
+from .db import Store
+from collections import OrderedDict
+from dataclasses import dataclass
+from threading import Event, Thread
 from .providers import discover_models
 from .process_tree import WorkspaceLock
 from .coordinators import COORDINATORS, CoordinatorOptions
@@ -38,6 +45,25 @@ STATIC = {'/': ('index.html','text/html'), '/app.css': ('app.css','text/css'),
           '/app.js': ('js/app.js','text/javascript')}
 STATIC.update({'/js/' + name: ('js/' + name,'text/javascript')
                for name in ('app.js','api.js','console.js','tasks.js','overview.js','agents.js','icons.js','history.js')})
+
+
+STREAM_SECONDS, HEARTBEAT_SECONDS, STORE_CACHE, PRUNE_SECONDS = 25, 15, 16, 3600
+
+
+class UnknownProject(ValueError):
+    pass
+
+
+@dataclass
+class Ctx:
+    store: Store | None
+    root: Path | None
+    agent: object
+    default: bool
+
+
+def norm(path) -> str:
+    return os.path.normcase(str(Path(path).resolve()))
 
 
 class Dashboard:
@@ -53,6 +79,8 @@ class Dashboard:
         self.fixed_workspace = False
         self.native = NativeGateway(self)
         self.native_token = None
+        self.stores = OrderedDict()
+        self.stores_lock = Lock()
 
     def setup(self):
         try:
@@ -81,6 +109,73 @@ class Dashboard:
                 "project": str(self.project or default_path()),
                 "workspace_ready": self.agent is not None and not self.workspace_error,
                 "workspace_error": self.workspace_error}
+
+    def roots(self) -> dict:
+        found = {norm(self.project): self.project} if self.project else {}
+        for path in known():
+            try:
+                found.setdefault(norm(path),Path(path))
+            except (OSError, ValueError):
+                pass
+        return found
+
+    def ctx(self, project=None) -> Ctx:
+        """Store and live agent of the dashboard workspace (no `project`) or of one registered project root."""
+        if not project:
+            return Ctx(self.agent.store if self.agent else None,self.project,self.agent,True)
+        try:
+            key = norm(project)
+        except (OSError, ValueError, TypeError):
+            raise UnknownProject('Unknown project') from None
+        root = self.roots().get(key)
+        if root is None:
+            raise UnknownProject('Unknown project')
+        if self.project and key == norm(self.project):
+            return Ctx(self.agent.store if self.agent else None,root,self.agent,True)
+        with self.stores_lock:
+            store = self.stores.pop(key,None)
+            if store is None:
+                file = root/'.agentforge'/'state.sqlite3'
+                if not file.is_file():
+                    raise UnknownProject('Unknown project')
+                store = Store(file)
+            self.stores[key] = store
+            while len(self.stores) > STORE_CACHE:
+                self.stores.popitem(last=False)
+        hub = next((h for r,h in list(self.native.hubs.items()) if norm(r) == key),None)
+        return Ctx(store,root,hub,False)
+
+    def max_attempts(self, ctx: Ctx) -> int:
+        try:
+            settings = ctx.agent.settings if ctx.agent else Settings.load(ctx.root/'.agentforge'/'settings.json')
+            return RecoveryPolicy.from_dict(settings.recovery).max_attempts
+        except (OSError, ValueError, TypeError, AttributeError):
+            return RecoveryPolicy().max_attempts
+
+    def projects(self) -> list:
+        live = {norm(root) for root in list(self.native.hubs)}
+        result = []
+        for key,root in self.roots().items():
+            default = bool(self.project) and key == norm(self.project)
+            try:
+                active,seen = self.ctx(str(root)).store.activity()
+            except (UnknownProject, sqlite3.Error, AttributeError):
+                active,seen = 0,None
+            result.append({'root':str(root),'name':root.name,'active':default or key in live,
+                           'tasks_active':active,'last_seen':seen,'default':default})
+        return sorted(result,key=lambda row:not row['default'])
+
+    def prune_all(self):
+        stores = {self.agent.store.path: self.agent.store} if self.agent else {}
+        for path in known():
+            file = Path(path)/'.agentforge'/'state.sqlite3'
+            if file.is_file():
+                stores.setdefault(file,Store(file))
+        for store in stores.values():
+            try:
+                store.prune()
+            except sqlite3.Error as exc:
+                trace('prune.failed',error=type(exc).__name__)
 
     def configure(self, data):
         with self.control_lock:
@@ -133,13 +228,33 @@ class Dashboard:
                 directories = access_directories(mode,directories)
             elif not isinstance(directories,(list,tuple)) or len(directories)>32 or any(not isinstance(path,str) for path in directories):
                 raise ValueError('Некоректний список каталогів.')
+            extra = {}
+            if 'worker_harnesses' in data:
+                harnesses = data['worker_harnesses']
+                if not isinstance(harnesses,list) or len(harnesses) > 5 or any(h not in HARNESSES for h in harnesses):
+                    raise ValueError('Невідомий harness воркера.')
+                extra['worker_harnesses'] = tuple(harnesses)
+            if 'openai_base_url' in data:
+                url = data['openai_base_url']
+                if not isinstance(url,str) or len(url) > 300 or (url and not re.fullmatch(r'https?://[^\s]+',url)):
+                    raise ValueError('Некоректна адреса OpenAI-сумісного API.')
+                extra['openai_base_url'] = url
+            for key in ('worker_limits','recovery'):
+                if data.get(key) is not None:
+                    if not isinstance(data[key],dict):
+                        raise ValueError(f'Некоректне поле {key}.')
+                    worker_limits(data[key]) if key == 'worker_limits' else RecoveryPolicy.from_dict(data[key])
+                    extra[key] = dict(data[key])
+                elif key in data:
+                    extra[key] = None
             settings = replace(settings,max_workers=workers,retries=retries,allowed_models=tuple(dict.fromkeys(models)),
                                allow_paid=False,openrouter_consent=consent,access_mode=mode,
                                access_directories=tuple(directories),native_mode=native_mode,worker_models=tuple(slots),
                                worker_fallbacks=tuple(fallbacks),coordinator=coordinator,openrouter_model=openrouter_model,
-                               worker_names=tuple(names),worker_roles=tuple(roles),coordinator_options=coordinator_options)
+                               worker_names=tuple(names),worker_roles=tuple(roles),coordinator_options=coordinator_options,**extra)
             settings.save(self.agent.root / 'settings.json')
             self.agent.settings = settings
+            self.agent.policy = RecoveryPolicy.from_dict(settings.recovery)
 
     def start_run(self, task, coordinator='codex', options=None, *, max_workers=None, configured=False, api_approved=False):
         with self.control_lock:
@@ -169,10 +284,19 @@ class Dashboard:
             options = replace(options or CoordinatorOptions(),directories=directories)
             self.run.start(str(self.project),task,coordinator,options)
 
-    def task_action(self, task_id, action):
+    def task_action(self, task_id, action, project=None):
+        ctx = self.ctx(project)
+        if ctx.store is None:
+            raise ValueError('Робоча папка недоступна.')
         with self.control_lock:
-            store = self.agent.store
-            if action != 'retry':
+            store = ctx.store
+            if action == 'cancel':
+                status = store.task(task_id)['status']
+                if status in ('queued','retry_wait','starting','running','testing'):
+                    (ctx.agent.cancel_task if ctx.agent else store.request_cancel)(task_id)
+                    return task_id
+                return store.change_task(task_id,action)
+            if action != 'retry' or not ctx.default:
                 return store.change_task(task_id,action)
             task = store.task(task_id)
             run = self.run.snapshot()
@@ -190,33 +314,41 @@ class Dashboard:
                 self.agent.start()
             return new_id
 
-    def status(self, limit=200) -> dict:
-        if self.agent is None:
+    def status(self, limit=200, project=None) -> dict:
+        ctx = self.ctx(project)
+        if ctx.agent is None and ctx.store is None:
             return {"run": self.run.snapshot(), "project": None, "queue": "unselected", "tasks": [],
                     "usage": {"input_tokens": None, "output_tokens": None, "cost_usd": None},
                     "active": 0, "max_workers": None}
-        store = self.agent.store
-        tasks,agents,counts,usage,queue = store.dashboard_state(limit)
-        run = self.run.snapshot()
+        store, agent = ctx.store, ctx.agent
+        attempts = self.max_attempts(ctx)
+        tasks,agents,counts,usage,queue = store.dashboard_state(limit,attempts)
+        run = self.run.snapshot() if ctx.default else {'id':None,'state':'idle'}
         finished = []
+        settings = agent.settings if agent else Settings.load(ctx.root/'.agentforge'/'settings.json')
         if run['id']:
             candidates = [task for task in store.tasks(limit=20,run_id=run['id'],executions=True)
                           if task['status'] in ('completed','failed','validation_failed','cancelled')]
-            finished = candidates[:max(0,self.agent.settings.max_workers-len(agents))]
+            finished = store.annotate(candidates[:max(0,settings.max_workers-len(agents))],attempts)
         for task in [*agents,*finished]:
             entries = store.logs(task['id'],limit=1)
             task['last_action'] = entries[0]['message'][:180] if entries else None
-        return {'run':run,'project':str(self.agent.workspace),'queue':queue,'tasks':tasks,'agents':agents,
+        return {'run':run,'project':str(ctx.root),'queue':queue,'tasks':tasks,'agents':agents,
                 'finished_agents':finished,
-                'usage':usage,'max_workers':self.agent.settings.max_workers,'active':len(agents),'counts':counts,
+                'usage':usage,'max_workers':settings.max_workers,'active':len(agents),'counts':counts,
                 'stages':store.run_stages(run['id']),
-                'local_scheduler':bool(self.agent._thread and self.agent._thread.is_alive())}
+                'local_scheduler':bool(agent and agent._thread and agent._thread.is_alive())}
 
-    def task_detail(self, task_id):
-        task = self.agent.store.task(task_id)
-        task['last_event'] = self.agent.store.logs(task_id,limit=1)
+    def task_detail(self, task_id, project=None):
+        ctx = self.ctx(project)
+        task = ctx.store.task(task_id)
+        task['last_event'] = ctx.store.logs(task_id,limit=1)
+        ctx.store.annotate([task],self.max_attempts(ctx))
+        task['recovery']['attempts'] = task['attempts']
+        task['acceptance'] = json.loads(task['acceptance_json'] or '{}')
+        task['project'] = str(ctx.root)
         task['changes'] = None
-        root = self.task_worktree(task)
+        root = self.task_worktree(task,ctx.agent)
         task['worktree_available'] = root is not None
         if root:
             command = ['git','-C',str(root),'status','--short','--untracked-files=all']
@@ -235,10 +367,11 @@ class Dashboard:
                 task['changed_count'] = len(changes)
         return task
 
-    def task_worktree(self, task):
-        if task['worktree']:
+    def task_worktree(self, task, agent=None):
+        agent = agent or self.agent
+        if task['worktree'] and agent:
             root = Path(task['worktree']).resolve()
-            if root.is_dir() and is_within(root,self.agent.worktrees) and root.parent == self.agent.worktrees.resolve():
+            if root.is_dir() and is_within(root,agent.worktrees) and root.parent == agent.worktrees.resolve():
                 return root
         return None
 
@@ -317,6 +450,7 @@ class Dashboard:
                 checks['workspace_writable'] = False
                 checks['workspace_error'] = redact(exc)
             self.agent.store.event_cursor()
+            checks['db_rows'] = self.agent.store.row_counts()
             checks['sqlite_verified'] = True
         for name in ('git','opencode'):
             executable = shutil.which(name)
@@ -331,11 +465,12 @@ class Dashboard:
         checks['checked_at'] = time.time()
         return checks
 
-    def logs(self, task_id: str | None) -> list[dict]:
-        if not self.agent:
+    def logs(self, task_id: str | None, project=None) -> list[dict]:
+        store = self.ctx(project).store
+        if not store:
             return []
         return [{key: row[key] for key in ("level", "message", "at")}
-                for row in reversed(self.agent.store.logs(task_id, limit=80))]
+                for row in reversed(store.logs(task_id, limit=80))]
 
     def control(self, action: str) -> None:
         with self.control_lock:
@@ -369,7 +504,7 @@ def handler(dashboard: Dashboard):
 
         def log_request(self, code='-', size='-'):
             path = self.path.partition('?')[0]
-            routes = {'status','setup','diagnostics','stream','events','tasks','task','overview','usage','history','model-catalog',
+            routes = {'projects','status','setup','diagnostics','stream','events','tasks','task','overview','usage','history','model-catalog',
                       'coordinator-usage','runs','logs','run','run/stop','run/queue','key','settings',
                       'claude/account','claude/models','task/action','task/open','workspace/open','start','pause','stop'}
             trace('http.response',method=self.command if self.command in ('GET','POST') else 'other',
@@ -414,8 +549,9 @@ def handler(dashboard: Dashboard):
                 self.send_header('X-Content-Type-Options','nosniff')
                 self.end_headers()
                 self.wfile.write(b'retry: 1500\n: connected\n\n')
-                deadline = time.monotonic()+25
-                heartbeat = time.monotonic()+8
+                self.wfile.flush()
+                deadline = time.monotonic()+STREAM_SECONDS
+                heartbeat = time.monotonic()+HEARTBEAT_SECONDS
                 while time.monotonic() < deadline:
                     for row in store.events(after=cursor,limit=100):
                         cursor = row['id']
@@ -423,7 +559,7 @@ def handler(dashboard: Dashboard):
                         self.wfile.write(f'id: {cursor}\ndata: {data}\n\n'.encode('utf-8'))
                     if time.monotonic() >= heartbeat:
                         self.wfile.write(b': heartbeat\n\n')
-                        heartbeat = time.monotonic()+8
+                        heartbeat = time.monotonic()+HEARTBEAT_SECONDS
                     self.wfile.flush()
                     time.sleep(.45)
             except (OSError, sqlite3.Error):
@@ -438,13 +574,16 @@ def handler(dashboard: Dashboard):
             url = urlsplit(self.path)
             params = parse_qs(url.query)
             value = lambda key, default=None: params.get(key,[default])[0]
+            project = value('project')
             try:
-                if url.path == "/api/status":
-                    self.json(200, dashboard.status(min(200,max(0,int(value('limit',200))))))
+                if url.path == '/api/projects':
+                    self.json(200, dashboard.projects())
+                elif url.path == "/api/status":
+                    self.json(200, dashboard.status(min(200,max(0,int(value('limit',200)))),project))
                 elif url.path == "/api/setup":
                     self.json(200, dashboard.setup())
                 elif url.path == "/api/logs":
-                    self.json(200, dashboard.logs(parse_qs(url.query).get("task", [None])[0]))
+                    self.json(200, dashboard.logs(value('task'),project))
                 elif url.path == '/api/diagnostics':
                     self.json(200,dashboard.diagnostics())
                 elif url.path == '/api/native/sessions':
@@ -454,33 +593,38 @@ def handler(dashboard: Dashboard):
                 elif url.path == '/api/claude/account':
                     self.json(200,dashboard.claude_account())
                 elif url.path in {'/api/events','/api/stream','/api/runs','/api/history','/api/run','/api/tasks','/api/task','/api/usage','/api/overview','/api/coordinator-usage'}:
-                    store = dashboard.agent.store if dashboard.agent else None
+                    ctx = dashboard.ctx(project)
+                    store = ctx.store
                     limit = min(200,max(1,int(value('limit',50))))
                     offset = max(0,int(value('offset',0)))
-                    run_id = value('run')
+                    run_id = value('run') or value('run_id')
+                    task_id, model = value('task_id') or value('task'), value('model')
                     if not store:
                         self.json(503,{'error':'Workspace unavailable'})
                     elif url.path == '/api/stream':
-                        cursor = max(0,int(self.headers.get('Last-Event-ID') or value('after',store.event_cursor())))
+                        cursor = max(0,int(self.headers.get('Last-Event-ID') or value('after') or store.event_cursor()))
                         self.stream(store,cursor)
                     elif url.path == '/api/events':
                         after, before = value('after'),value('before')
                         self.json(200,store.events(after=int(after) if after else None,before=int(before) if before else None,
-                                                   run_id=run_id,task_id=value('task'),limit=limit,errors=value('errors')=='1'))
+                                                   run_id=run_id,task_id=task_id,model=model,limit=limit,errors=value('errors')=='1'))
                     elif url.path == '/api/history':
                         self.json(200,store.history(limit,offset,query=value('q',''),state=value('state',''),
                             coordinator=value('coordinator',''),since=float(value('since')) if value('since') else None,
-                            until=float(value('until')) if value('until') else None))
+                            until=float(value('until')) if value('until') else None,
+                            run_id=run_id,task_id=task_id,model=model))
                     elif url.path == '/api/run':
                         row = store.run_detail(run_id)
                         self.json(200 if row else 404,row or {'error':'Сесію не знайдено.'})
                     elif url.path == '/api/runs':
                         self.json(200,store.runs(limit,offset))
                     elif url.path == '/api/tasks':
-                        self.json(200,store.tasks(limit,offset,run_id,value('q',''),value('state',''),value('sort')=='old',
-                                                  model=value('model'),executions=value('executions')=='1'))
+                        rows = store.tasks(limit,offset,value('session') or run_id,value('q',''),value('state',''),
+                                           value('sort')=='old',model=model,executions=value('executions')=='1',
+                                           id_query=value('task',''))
+                        self.json(200,store.annotate(rows,dashboard.max_attempts(ctx)))
                     elif url.path == '/api/task':
-                        self.json(200,dashboard.task_detail(value('id')))
+                        self.json(200,dashboard.task_detail(value('id'),project))
                     elif url.path == '/api/coordinator-usage':
                         self.json(200,store.coordinator_analytics(run_id))
                     elif url.path == '/api/overview':
@@ -488,12 +632,13 @@ def handler(dashboard: Dashboard):
                         if period not in {'session','today','week','month','all'}:
                             self.json(400,{'error':'Невідомий період'})
                             return
-                        run_id = dashboard.run.snapshot()['id'] if period == 'session' else None
+                        run_id = (dashboard.run.snapshot()['id'] if ctx.default else None) if period == 'session' else None
                         since = {'today':datetime.now().replace(hour=0,minute=0,second=0,microsecond=0).timestamp(),
                                  'week':time.time()-7*86400,'month':time.time()-30*86400}.get(period)
                         empty = period=='session' and not run_id
                         data = store.overview(run_id,since,empty=empty)
                         data['usage_series'] = store.usage_series(run_id,since,empty)
+                        data['project'] = str(ctx.root)
                         self.json(200,data)
                     else:
                         self.json(200,store.analytics(run_id))
@@ -502,6 +647,8 @@ def handler(dashboard: Dashboard):
                     self.respond(200, (ASSETS / file).read_bytes(), kind + "; charset=utf-8")
                 else:
                     self.json(404, {"error": "Not found."})
+            except UnknownProject:
+                self.json(400, {'error': 'Unknown project'})
             except (OSError, ValueError, RuntimeError, sqlite3.Error, subprocess.SubprocessError):
                 self.json(500, {"error": "Could not read AgentForge state."})
 
@@ -528,7 +675,7 @@ def handler(dashboard: Dashboard):
             if not self.origin_allowed() or self.headers.get("X-AgentForge") != "dashboard":
                 self.json(403, {"error": "Local dashboard requests only."})
                 return
-            if self.path in {"/api/key", "/api/run", "/api/run/stop", "/api/workspace/open", '/api/task/action', '/api/run/queue','/api/settings','/api/task/open','/api/claude/models'}:
+            if self.path in {"/api/key", "/api/run", "/api/run/stop", "/api/workspace/open", '/api/task/action', '/api/run/queue','/api/settings','/api/task/open','/api/claude/models','/api/task'}:
                 if self.headers.get("Origin") != "http://" + self.headers["Host"]:
                     self.json(403, {"error": "Local dashboard origin required."})
                     return
@@ -566,10 +713,10 @@ def handler(dashboard: Dashboard):
                         if not root or os.name != 'nt':
                             raise ValueError('Worktree недоступний.')
                         os.startfile(str(root))
-                    elif self.path == '/api/task/action':
-                        if not dashboard.agent or not isinstance(data.get('id'),str):
+                    elif self.path in ('/api/task/action','/api/task'):
+                        if not isinstance(data.get('id'),str):
                             raise ValueError('Invalid task')
-                        task_id = dashboard.task_action(data['id'],data.get('action'))
+                        task_id = dashboard.task_action(data['id'],data.get('action'),data.get('project'))
                         self.json(200,{'id':task_id})
                         return
                     elif self.path == '/api/run/queue':
@@ -660,6 +807,7 @@ def serve(project: Path | None = None, *, port: int = 8765, open_browser: bool =
             for item in recover_all(lambda: dashboard.agent.settings):
                 if 'error' in item:
                     print(f"Recovery skipped {item['project']}: {item['error']}", flush=True)
+            dashboard.prune_all()
             if not dashboard.agent.store.dashboard_state(0)[2]:
                 dashboard.agent.pause()
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
@@ -676,6 +824,12 @@ def serve(project: Path | None = None, *, port: int = 8765, open_browser: bool =
                     print("Open the URL above in your browser.", flush=True)
             except (OSError, webbrowser.Error):
                 print("Open the URL above in your browser.", flush=True)
+        stop_prune = Event()
+        stack.callback(stop_prune.set)
+        def prune_hourly():
+            while not stop_prune.wait(PRUNE_SECONDS):
+                dashboard.prune_all()
+        Thread(target=prune_hourly,daemon=True).start()
         if idle_exit:
             import threading
             threading.Thread(target=exit_when_idle,args=(http,dashboard,idle_exit),daemon=True).start()

@@ -370,3 +370,18 @@ main[data-view=overview] #swarm-config { border-top: 2px solid #54c28c; padding:
 @media (max-width: 680px) {
   .swarm-coordinator { grid-template-columns: minmax(0,1fr); }
 }
+[data-tone=exhausted] { color: #e08a4a; font-weight: 600; }
+.topology-node[data-tone=exhausted] { border-color: #e08a4a; }
+.topology-node[data-tone=exhausted] span,.topology-node[data-tone=exhausted] strong { color: #e08a4a; }
+.agent-record[data-tone=exhausted] { box-shadow: inset 2px 0 #e08a4a; }
+.top-line { align-items: center; gap: 6px 16px; }
+.slot-chips { list-style: none; display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 0; padding: 0; }
+.slot-chip { border: 1px solid var(--line); border-radius: 5px; padding: 2px 8px; font-size: 12px; overflow-wrap: anywhere; }
+.slot-chip[data-off=true] { color: var(--muted); border-style: dashed; }
+#tp-launch { margin: 6px 0 0; color: var(--warn); }
+#project-select { max-width: 220px; }
+.attempts-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.attempts-table th,.attempts-table td { text-align: left; padding: 3px 6px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.acceptance-item { margin: 4px 0; }
+.acceptance-item[data-tone=bad] strong { color: var(--bad); }
+#task-session,#task-model { max-width: 130px; }

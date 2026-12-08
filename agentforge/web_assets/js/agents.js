@@ -1,7 +1,7 @@
 import {$, action, api, cost, date, details, element, num} from './api.js';
-import {taskLabel} from './tasks.js';
+import {lifecycleSections, paintState, taskActions, taskDetail, taskLabel} from './tasks.js';
 
-const running = new Set(['starting','running','testing']);
+const running = new Set(['starting','running','testing','retry_wait']);
 const pageSize = 24;
 let rows = [];
 let active = [];
@@ -17,18 +17,16 @@ function duration(task) {
   const seconds = Math.max(0,Math.floor((task.ended_at ?? Date.now()/1000)-task.started_at));
   return Math.floor(seconds/60)+' хв '+(seconds%60)+' с';
 }
-function tone(task) {
-  if (['failed','validation_failed','blocked'].includes(task.status) || (task.reviewed && !task.accepted)) return 'bad';
-  if (task.status==='starting' || task.status==='testing') return 'warn';
-  return running.has(task.status) || task.accepted ? 'good' : 'unknown';
-}
 function record(task, handler) {
   const button = element('button',null,'agent-record');
   button.type = 'button';
   button.dataset.agent = task.id;
-  button.dataset.tone = tone(task);
   button.setAttribute('aria-pressed',String(selected===task.id));
-  button.append(element('strong',task.model || task.id),element('span',taskLabel(task)),element('small',task.title));
+  const state = paintState(element('span'),task);
+  button.dataset.tone = state.dataset.tone;
+  button.append(element('strong',task.model || task.id),state,element('small',task.title));
+  const detail = taskDetail(task);
+  if (detail) button.append(element('small',detail));
   button.onclick = handler;
   return button;
 }
@@ -95,11 +93,13 @@ async function loadAgent(id, resetLog) {
     ['Завдання',task.title],['Остання дія',task.last_event?.[0]?.message],
     ['Гілка Git',task.worktree?'agentforge/'+id:null],['Worktree',task.worktree],
   ]),element('h2','Змінені файли'+(task.changed_count!=null?' · '+num(task.changed_count):'')),
-  files.children.length?files:element('small',changes?'Змін немає.':'Звіт про файли недоступний.'));
+  files.children.length?files:element('small',changes?'Змін немає.':'Звіт про файли недоступний.'),...lifecycleSections(task));
+  const control = taskActions(task,async next => { await selectAgent(next); await refreshAgents({agents:active}); });
+  if (control) $('agent-fields').append(control);
   $('agent-stats').replaceChildren(details([
     ['Час роботи',duration(task)],['Вхід / вихід',num(task.input_tokens)+' / '+num(task.output_tokens)],
     ['Кешовані токени',num(task.cached_input_tokens)],['Витрати',cost(task.cost_usd)],
-    ['Спроби',num(task.attempts)],['Тести',task.validation_status],['Рев’ю',task.reviewed?taskLabel(task):null],
+    ['Спроби',num(Array.isArray(task.attempts) ? task.attempts.length : task.attempts)],['Тести',task.validation_status],['Рев’ю',task.reviewed?taskLabel(task):null],
     ['Інтеграція',date(task.integrated_at)],['Помилка',task.error],
   ]));
   const journal = $('agent-events');

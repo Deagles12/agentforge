@@ -12,15 +12,25 @@ export function notice(message = '') {
   $('notice').textContent = message;
   $('notice').hidden = !message;
 }
+let project = '';
+try { project = localStorage.getItem('agentforge.project') || ''; } catch {}
+export const getProject = () => project;
+export function setProject(root) {
+  project = root || '';
+  try { localStorage.setItem('agentforge.project', project); } catch {}
+}
+export const projectQuery = () => project ? 'project=' + encodeURIComponent(project) : '';
 export async function api(path, data) {
   const options = data === undefined ? {} : {
     method: 'POST',
     headers: {'X-AgentForge': 'dashboard', 'Content-Type': 'application/json'},
     body: JSON.stringify(data),
   };
-  const response = await fetch('/api/' + path, options);
-  const result = await response.json();
-  if (!response.ok) throw Error(result.error || 'Не вдалося виконати запит.');
+  // POST routes match the raw path, so only reads carry project=
+  const scoped = data === undefined && project ? path + (path.includes('?') ? '&' : '?') + projectQuery() : path;
+  const response = await fetch('/api/' + scoped, options);
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) throw Object.assign(Error(result.error || 'Не вдалося виконати запит.'), {status: response.status});
   return result;
 }
 export function action(fn) {

@@ -15,6 +15,14 @@ DEAD = {'failed','recovery_exhausted','cancelled','blocked'}
 TASK_KINDS = ('code_change','research','review','test','command')
 
 
+def recovery_view(task, attempt, max_attempts):
+    terminal = task['status'] in TERMINAL
+    return {'status':task['status'],'owner':task.get('owner'),'attempt':attempt,
+            'attempts_remaining':0 if terminal else max(0,max_attempts-attempt),'next_retry_at':task.get('next_retry_at'),
+            'fallback_allowed':task['status']=='recovery_exhausted' and task.get('owner')=='coordinator',
+            'fallback_reason':task.get('fallback_reason'),'error_category':task.get('error_category')}
+
+
 class Store:
     def __init__(self, path: Path):
         self.path = Path(path)
@@ -114,7 +122,7 @@ class Store:
             db.execute("INSERT INTO events(run_id,at,source,level,type,message) VALUES(?,?,?,?,?,?)",
                        (run_id,time.time(),source,level,kind,str(message)[:8000]))
 
-    def events(self, *, after=None, before=None, run_id=None, task_id=None, limit=100, errors=False):
+    def events(self, *, after=None, before=None, run_id=None, task_id=None, limit=100, errors=False, model=None):
         clauses, args = [], []
         for condition, value in [('id>?', after), ('id<?', before), ('run_id=?', run_id), ('task_id=?', task_id)]:
             if value is not None:
@@ -122,6 +130,9 @@ class Store:
                 args.append(value)
         if errors:
             clauses.append("level='error'")
+        if model:
+            clauses.append('task_id IN (SELECT id FROM tasks WHERE model=?)')
+            args.append(model)
         where = ' WHERE ' + ' AND '.join(clauses) if clauses else ''
         order = 'ASC' if after is not None else 'DESC'
         with self.connect() as db:
@@ -214,7 +225,7 @@ class Store:
             row['usage'] = json.loads(row['usage']) if row['usage'] else None
         return rows
 
-    def history(self, limit, offset, *, query='', state='', coordinator='', since=None, until=None):
+    def history(self, limit, offset, *, query='', state='', coordinator='', since=None, until=None, run_id=None, task_id=None, model=None):
         query = query.casefold()
         with self.connect() as db:
             return [dict(row) for row in db.execute('''SELECT id,state,coordinator,model,requested_model,
@@ -223,8 +234,11 @@ class Store:
                     OR instr(casefold(COALESCE(requested_model,'')),?)>0)
                 AND (?='' OR state=?) AND (?='' OR coordinator=?)
                 AND (? IS NULL OR started_at>=?) AND (? IS NULL OR started_at<?)
+                AND (? IS NULL OR id=?) AND (? IS NULL OR id IN (SELECT run_id FROM tasks WHERE id=?))
+                AND (? IS NULL OR model=? OR requested_model=? OR id IN (SELECT run_id FROM tasks WHERE model=?))
                 ORDER BY started_at DESC,id DESC LIMIT ? OFFSET ?''',
-                (query,query,query,query,state,state,coordinator,coordinator,since,since,until,until,limit,offset))]
+                (query,query,query,query,state,state,coordinator,coordinator,since,since,until,until,
+                 run_id,run_id,task_id,task_id,model,model,model,model,limit,offset))]
 
     def run_detail(self, run_id):
         with self.connect() as db:
@@ -235,12 +249,14 @@ class Store:
         result['usage'] = json.loads(result['usage']) if result['usage'] else None
         return result
 
-    def tasks(self, limit=50, offset=0, run_id=None, query='', state='', oldest=False, *, model=None, executions=False):
+    def tasks(self, limit=50, offset=0, run_id=None, query='', state='', oldest=False, *, model=None, executions=False, id_query=''):
         filters = {
             'running': "status IN ('starting','running')",
             'reviewing': "status='completed' AND reviewed=0",
             'accepted': 'reviewed=1 AND accepted=1',
             'failed': "status IN ('failed','validation_failed','blocked','recovery_exhausted')",
+            'retrying': "status='retry_wait'",
+            'exhausted': "status='recovery_exhausted'",
         }
         condition = filters.get(state, "(?='' OR status=?)")
         status_args = () if state in filters else (state,state)
@@ -248,9 +264,9 @@ class Store:
         with self.connect() as db:
             rows = db.execute(f'''SELECT * FROM tasks WHERE (? IS NULL OR run_id=?)
                 AND (? IS NULL OR model=?) AND (?=0 OR model IS NOT NULL OR started_at IS NOT NULL)
-                AND (instr(casefold(title),?)>0 OR instr(id,?)>0 OR ?='') AND {condition}
+                AND (instr(casefold(title),?)>0 OR instr(id,?)>0 OR ?='') AND (?='' OR instr(id,?)>0) AND {condition}
                 ORDER BY created {order},id LIMIT ? OFFSET ?''',
-                              (run_id,run_id,model,model,int(executions),query.casefold(),query,query,*status_args,limit,offset))
+                              (run_id,run_id,model,model,int(executions),query.casefold(),query,query,id_query,id_query,*status_args,limit,offset))
             return [dict(row) for row in rows]
 
     def pending_native_reviews(self, run_prompt, reviewable_states):
@@ -281,8 +297,9 @@ class Store:
             if row is None:
                 raise ValueError('Unknown task id')
             now = time.time()
-            if action == 'cancel' and row['status'] == 'queued':
-                db.execute("UPDATE tasks SET status='cancelled',updated=?,ended_at=? WHERE id=?",(now,now,task_id))
+            if action == 'cancel' and row['status'] in ('queued','retry_wait','blocked'):
+                db.execute("""UPDATE tasks SET cancel_requested=1,status='cancelled',updated=?,ended_at=?,next_retry_at=NULL,
+                    owner='worker',fallback_reason=NULL WHERE id=?""",(now,now,task_id))
                 return task_id
             if action != 'retry' or row['status'] not in {'failed','validation_failed','cancelled','blocked','recovery_exhausted'}:
                 raise ValueError('Task state does not allow this action')
@@ -368,6 +385,8 @@ class Store:
                 COUNT(CASE WHEN status='testing' THEN 1 END) testing,
                 COUNT(CASE WHEN status='queued' THEN 1 END) queued,
                 COUNT(CASE WHEN status='cancelled' THEN 1 END) cancelled,
+                COUNT(CASE WHEN status='retry_wait' THEN 1 END) retry_wait,
+                COUNT(CASE WHEN status='recovery_exhausted' THEN 1 END) recovery_exhausted,
                 SUM(input_tokens) input_tokens,SUM(output_tokens) output_tokens,SUM(cost_usd) cost_usd
                 FROM tasks WHERE {task_filter}''',args).fetchone())
             models = [dict(row) for row in db.execute(f'''SELECT model,COUNT(*) tasks,
@@ -427,16 +446,59 @@ class Store:
             if ids:
                 db.execute("UPDATE control SET value='paused' WHERE key='queue'")
 
-    def dashboard_state(self, limit):
+    def dashboard_state(self, limit, max_attempts=4):
         with self.connect() as db:
             rows = db.execute('SELECT status,COUNT(*) FROM tasks GROUP BY status')
             counts = dict(rows)
-            fields = 'id,title,status,model,worktree,attempts,error,input_tokens,output_tokens,cost_usd,validation_status,reviewed,accepted,rework,created,updated,run_id,started_at,ended_at,worker_pid,integrated_at,owner,next_retry_at,error_category,fallback_reason,generation,recovery_started_at'
+            fields = 'id,title,status,model,worktree,attempts,error,input_tokens,output_tokens,cost_usd,validation_status,reviewed,accepted,rework,created,updated,run_id,started_at,ended_at,worker_pid,integrated_at,owner,next_retry_at,error_category,fallback_reason,generation,recovery_started_at,attempt_floor,task_kind'
             tasks = [dict(row) for row in db.execute(f'SELECT {fields} FROM tasks ORDER BY created DESC LIMIT ?',(limit,))]
             agents = [dict(row) for row in db.execute(f"SELECT {fields} FROM tasks WHERE status IN ('starting','running','testing','retry_wait') ORDER BY started_at")]
             totals = db.execute('SELECT SUM(input_tokens),SUM(output_tokens),SUM(cost_usd) FROM tasks').fetchone()
             queue = db.execute("SELECT value FROM control WHERE key='queue'").fetchone()[0]
-            return tasks,agents,counts,dict(zip(('input_tokens','output_tokens','cost_usd'),totals)),queue
+        self.annotate(tasks+agents,max_attempts)
+        return tasks,agents,counts,dict(zip(('input_tokens','output_tokens','cost_usd'),totals)),queue
+
+    def annotate(self, tasks, max_attempts=4):
+        """Add attempt counters, last harness and the recovery view to task rows, without a live agent."""
+        ids = list({t['id'] for t in tasks})
+        by: dict = {}
+        if ids:
+            with self.connect() as db:
+                for row in db.execute(f"SELECT task_id,number,harness FROM attempts WHERE task_id IN ({','.join('?'*len(ids))}) ORDER BY number",ids):
+                    by.setdefault(row['task_id'],[]).append((row['number'],row['harness']))
+        for task in tasks:
+            seen = by.get(task['id'],[])
+            task['attempt'] = sum(n > (task.get('attempt_floor') or 0) for n,_ in seen)
+            task['harness'] = seen[-1][1] if seen else None
+            task['recovery'] = recovery_view(task,task['attempt'],max_attempts)
+            task['attempts_remaining'] = task['recovery']['attempts_remaining']
+        return tasks
+
+    def activity(self):
+        with self.connect() as db:
+            active = db.execute("SELECT COUNT(*) FROM tasks WHERE status IN ('starting','running','testing','retry_wait')").fetchone()[0]
+            seen = db.execute('SELECT MAX(at) FROM events').fetchone()[0]
+        return active,seen
+
+    def row_counts(self):
+        with self.connect() as db:
+            return {name:db.execute(f'SELECT COUNT(*) FROM {name}').fetchone()[0]
+                    for name in ('tasks','attempts','events','logs','usage_samples','runs')}
+
+    def prune(self, max_events=50000, max_logs=50000, max_age_days=30, max_samples=50000):
+        """Delete the oldest events, logs and usage samples past the caps or the age limit. Rows of tasks that are
+        not terminal, or completed but not yet reviewed, are never deleted."""
+        cutoff = time.time()-max_age_days*86400
+        keep = "(task_id IS NOT NULL AND task_id IN (SELECT id FROM tasks WHERE status NOT IN ({}) OR (status='completed' AND reviewed=0)))".format(
+            ','.join(f"'{s}'" for s in sorted(TERMINAL)))
+        removed = {}
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            for table,cap in (('events',max_events),('logs',max_logs),('usage_samples',max_samples)):
+                edge = db.execute(f'SELECT id FROM {table} ORDER BY id DESC LIMIT 1 OFFSET ?',(max(0,cap),)).fetchone()
+                removed[table] = db.execute(f'DELETE FROM {table} WHERE NOT {keep} AND (at<? OR id<=?)',
+                                            (cutoff,edge[0] if edge else 0)).rowcount
+        return removed
 
     def run_stages(self, run_id):
         if not run_id:

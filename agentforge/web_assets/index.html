@@ -12,6 +12,7 @@
   <button id="nav-toggle" data-icon="menu" aria-label="Згорнути навігацію" aria-expanded="true" type="button"></button>
   <strong>AgentForge</strong>
   <span id="workspace" class="workspace">workspace</span>
+  <select id="project-select" aria-label="Проєкт" hidden></select>
   <span id="connection" role="status">Підключення…</span>
 </header>
 <nav id="nav" aria-label="Розділи">
@@ -24,6 +25,17 @@
   <button data-page="settings"><span data-icon="settings" aria-hidden="true"></span><span>Налаштування</span></button>
 </nav>
 <main id="main">
+  <section id="top-panel" class="panel" aria-label="Стан рою">
+    <div class="row top-line">
+      <span>Координатор: <strong id="tp-coordinator">—</strong></span>
+      <span>Режим: <strong id="tp-mode">—</strong></span>
+      <span>Проєкт: <strong id="tp-project">—</strong></span>
+      <span>Черга: <strong id="tp-queue">—</strong></span>
+      <button id="pause" disabled>Пауза черги</button>
+    </div>
+    <ol id="tp-slots" class="slot-chips" aria-label="Слоти воркерів"></ol>
+    <p id="tp-launch" hidden>Запуск OpenRouter окремо: у папці проєкту виконай <code>python -m agentforge.cli openrouter-chat</code></p>
+  </section>
   <section id="swarm-config" class="panel" aria-label="Конфігурація рою">
     <div class="heading swarm-heading"><h1>Конфігурація рою</h1><div class="row">
       <button id="save-settings" class="apply-swarm" type="button"><span data-icon="check"></span>Застосувати</button>
@@ -93,19 +105,20 @@
       <div>Прийнято<strong id="accepted-total">—</strong></div><div>Помилки<strong id="failed-total">—</strong></div>
       <div>Токени · вхід / вихід<strong id="tokens">—</strong><div id="token-sparkline" class="sparkline"></div></div><div>Витрати воркерів<strong id="cost">—</strong></div>
       <div>Тривалість сесії<strong id="session-duration">—</strong></div>
+      <div>Очікують повтор<strong id="retrying-total">—</strong></div><div>Recovery exhausted<strong id="exhausted-total">—</strong></div>
     </div>
   </section>
   <section id="agents" class="panel">
     <div class="heading"><h2>Активність рою</h2><span id="run-state" role="status">Очікування</span></div>
     <div id="swarm"></div>
   </section>
-  <section id="native-sessions" class="panel" hidden><div class="heading"><h2>Активні сесії</h2></div><div id="native-session-list"></div></section>
+  <section id="native-sessions" class="panel" hidden><div class="heading"><h2>Підключені чат-сесії</h2></div><div id="native-session-list"></div></section>
   <section id="overview-charts" aria-label="Основні діаграми">
     <section class="panel"><h2>Стан завдань</h2><div id="task-chart"></div></section>
     <section class="panel"><div class="heading"><h2>Використання токенів</h2><div class="row"><select id="token-provider" aria-label="Джерело токенів"><option value="">Усі джерела</option><option value="codex">Codex</option><option value="claude">Claude Code</option><option value="openrouter">OpenRouter</option></select><select id="token-kind" aria-label="Метрика"><option value="total">Усі токени</option><option value="input_tokens">Вхідні</option><option value="output_tokens">Вихідні</option><option value="cached_input_tokens">Читання кешу</option><option value="cache_creation_tokens">Запис у кеш</option><option value="cost_usd">Вартість</option></select></div></div><div class="row"><select id="token-model" aria-label="Модель"><option value="">Усі моделі</option></select><select id="token-agent" aria-label="Агент"><option value="">Усі агенти</option></select></div><div id="token-chart"></div><small id="token-updated"></small></section>
   </section>
   <section id="session" class="panel">
-    <div class="heading"><h2>Поточна сесія</h2><div class="row"><button id="pause" disabled>Пауза черги</button></div></div>
+    <div class="heading"><h2>Поточна сесія</h2></div>
     <div id="session-summary"></div><ol id="session-timeline" aria-label="Етапи сесії"></ol>
   </section>
   <section id="agent-inspector" aria-label="Інспектор агентів" hidden>
@@ -130,6 +143,7 @@
       <div class="row controls">
         <select id="source" aria-label="Тип подій"><option value="">Усі події</option><option value="codex">Codex</option><option value="claude">Claude Code</option><option value="worker">Воркери</option><option value="mcp">MCP</option><option value="system">Система</option><option value="validation">Перевірки</option><option value="review">Рев’ю</option><option value="error">Помилки</option><option value="warning">Попередження</option></select>
         <input id="event-task" aria-label="ID агента або завдання" placeholder="ID агента / завдання">
+        <input id="event-session" aria-label="ID сесії" placeholder="ID сесії">
         <input id="event-search" type="search" aria-label="Пошук у журналі" placeholder="Пошук у журналі">
       </div>
       <div class="row controls"><button id="older">Старіші події</button><button id="copy">Копіювати</button><button id="export">Експорт</button><label><input id="follow" type="checkbox" checked> Прокрутка</label></div>
@@ -140,7 +154,9 @@
       <div class="heading"><h2>Завдання агентів</h2></div>
       <div class="row controls">
         <input id="task-search" type="search" aria-label="Пошук завдань" placeholder="Назва або ID">
-        <select id="task-filter" aria-label="Стан завдань"><option value="">Усі</option><option value="queued">У черзі</option><option value="running">Працюють</option><option value="testing">Тестуються</option><option value="reviewing">Очікують рев’ю</option><option value="accepted">Прийняті</option><option value="failed">Помилки</option><option value="cancelled">Скасовані</option></select>
+        <select id="task-filter" aria-label="Стан завдань"><option value="">Усі</option><option value="queued">У черзі</option><option value="running">Працюють</option><option value="testing">Тестуються</option><option value="reviewing">Очікують рев’ю</option><option value="accepted">Прийняті</option><option value="failed">Помилки</option><option value="cancelled">Скасовані</option><option value="retrying">Очікують повтор</option><option value="exhausted">Recovery exhausted</option></select>
+        <input id="task-session" aria-label="ID сесії" placeholder="ID сесії">
+        <input id="task-model" aria-label="Модель" placeholder="Модель">
         <select id="task-sort" aria-label="Сортування"><option value="new">Новіші</option><option value="old">Старіші</option></select>
       </div>
       <div id="task-list"></div>
