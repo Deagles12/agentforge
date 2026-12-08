@@ -288,7 +288,7 @@ class WorktreeDiffTests(PolicyBase):
         index = Path(git(wt, 'rev-parse', '--git-path', 'index').strip())
         index = index if index.is_absolute() else wt / index
         before = index.read_bytes()
-        text, files = native.worktree_diff(wt, 'HEAD')
+        text, files, total = native.worktree_diff(wt, 'HEAD')
         self.assertIn('new.txt', text)
         self.assertIn('+changed', text)
         self.assertEqual(index.read_bytes(), before)

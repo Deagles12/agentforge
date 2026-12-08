@@ -5,11 +5,13 @@ import json
 import os
 import tempfile
 import threading
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable
 
 from .config import Settings
 from .db import Store
+from .process_tree import WorkspaceLock
 from .policy import delegation_denied, load_global
 from .recovery import RecoveryPolicy
 from .workspace import default_path
@@ -66,10 +68,33 @@ def register(root: Path) -> None:
         _write([*paths,value][-MAX_PROJECTS:])
 
 
+@contextmanager
+def scheduler_lease(root: Path):
+    """Yields True while holding the project's scheduler.lock, False if a live process owns it (OS-level, never a DB pid)."""
+    lock = WorkspaceLock(Path(root)/'.agentforge'/'scheduler.lock')
+    try:
+        lock.__enter__()
+    except RuntimeError:
+        yield False
+        return
+    try:
+        yield True
+    finally:
+        lock.__exit__()
+
+
 def recover_project(root: Path, glob: Settings) -> dict:
     state = root/'.agentforge'/'state.sqlite3'
     if not state.is_file():
         raise FileNotFoundError('no AgentForge state in project')
+    with scheduler_lease(root) as free:
+        if not free:
+            return {'project':str(root),'skipped':'owner alive'}
+        return _recover(root,glob)
+
+
+def _recover(root: Path, glob: Settings) -> dict:
+    state = root/'.agentforge'/'state.sqlite3'
     store = Store(state)
     interrupted = sum(r['state'] in ('starting','running','stopping') for r in store.runs(1000))
     store.recover_runs()

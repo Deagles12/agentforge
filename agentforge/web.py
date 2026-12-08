@@ -26,7 +26,7 @@ from .config import access_directories, is_within
 from dataclasses import replace
 import secrets
 from .native import NativeGateway, token_file
-from .projects import known, recover_all
+from .projects import known, recover_all, scheduler_lease
 from .recovery import RecoveryPolicy
 from .adapters import _REGISTRY as HARNESSES
 from .config import Settings, worker_limits
@@ -817,10 +817,12 @@ def serve(project: Path | None = None, *, port: int = 8765, open_browser: bool =
             dashboard.native_token = secrets.token_urlsafe(32)
             token_file().write_text(dashboard.native_token,encoding='ascii')
             stack.callback(token_file().unlink,missing_ok=True)
-            dashboard.agent.store.recover_runs()
+            with scheduler_lease(root) as free:
+                if free:
+                    dashboard.agent.store.recover_runs()
             for item in recover_all(lambda: dashboard.agent.settings):
-                if 'error' in item:
-                    print(f"Recovery skipped {item['project']}: {item['error']}", flush=True)
+                if 'error' in item or 'skipped' in item:
+                    print(f"Recovery skipped {item['project']}: {item.get('error') or item['skipped']}", flush=True)
             dashboard.prune_all()
             if not dashboard.agent.store.dashboard_state(0)[2]:
                 dashboard.agent.pause()

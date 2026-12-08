@@ -33,6 +33,8 @@ from .workspace import default_path
 
 MAX_WAIT = 25
 RESULT_LIMIT = 16000
+FILES_LIMIT = 8000
+DIRECT_NOTE = 'Direct mode: no workers are started and the queue stays idle; the coordinator does the work itself.'
 IDLE_EXIT = 1800
 NATIVE_RUN_PROMPT = 'Native MCP session'
 REVIEWABLE_STATES = ('completed', 'validation_failed')
@@ -109,7 +111,10 @@ def worktree_diff(root, target):
             capture_output=True,encoding='utf-8',errors='replace',timeout=10,check=True).stdout
     except subprocess.TimeoutExpired:
         listing = ''
-    return redact(diff.stdout), redact(listing[:8000])
+    total = len(listing.splitlines())
+    if len(listing)>FILES_LIMIT:
+        listing = listing[:FILES_LIMIT].rpartition('\n')[0]
+    return redact(diff.stdout), redact(listing), total
 
 
 def _digest(path):
@@ -236,7 +241,8 @@ class NativeGateway:
         if name == 'agentforge_recommend':
             route = recommend_route(args['prompt'],**route_args(args))
             if denied:
-                return {'route':'script' if route['route']=='script' else 'codex','reason':denied}
+                return {'route':'script' if route['route']=='script' else 'codex','reason':denied,
+                        **({'queue':'idle','note':DIRECT_NOTE} if mode=='direct' else {})}
             cooldowns = agent.cooldowns.snapshot()
             busy = [t['id'] for t in agent.store.tasks(100,run_id=agent.run_id) if t['status'] in ('retry_wait','starting','running')]
             extra = {'cooldowns':cooldowns,'recovery_active':status_view(agent,agent.run_id)['recovery_active']}
@@ -270,7 +276,8 @@ class NativeGateway:
                                            args.get('context',''),args.get('files',[]),args.get('tests',[]),idempotency_key=key,
                                            task_kind=args.get('task_kind','code_change'))}
         if name == 'agentforge_status':
-            return {'project':str(agent.workspace),'run_id':agent.run_id,**status_view(agent,agent.run_id)}
+            return {'project':str(agent.workspace),'run_id':agent.run_id,**status_view(agent,agent.run_id),
+                    **({'queue':'idle','note':DIRECT_NOTE} if mode=='direct' else {})}
         if name == 'agentforge_wait':
             ids = args.get('task_ids')
             for task_id in ids if isinstance(ids,list) else ():
@@ -320,11 +327,11 @@ class NativeGateway:
                 base = task['base_commit']
                 target = base if base and re.fullmatch('[a-f0-9]{40,64}',base) else 'HEAD'
                 try:
-                    text, files = worktree_diff(root,target)
+                    text, files, total = worktree_diff(root,target)
                 except (subprocess.SubprocessError,OSError) as exc:
                     return {'task':task,'recovery':recovery,'error':'Could not read the worktree diff: '+redact(exc)[:300]}
                 end = offset+limit
-                return {'task':task,'diff':text[offset:end],'files':files,'truncated':end<len(text),
+                return {'task':task,'diff':text[offset:end],'files':files,'files_total':total,'files_truncated':len(files.splitlines())<total,'truncated':end<len(text),
                         'next_offset':end if end<len(text) else None,'recovery':recovery,
                         'acceptance':acceptance_view(agent,task['id'])}
             return {'task':task,'recovery':recovery}
