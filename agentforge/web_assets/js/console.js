@@ -1,4 +1,4 @@
-import {$, action, api, element} from './api.js';
+import {$, action, api, element, projectQuery, streamTicket} from './api.js';
 
 let rows = [];
 let last = 0;
@@ -6,7 +6,9 @@ let oldest;
 let connection;
 let fallback;
 let refreshing = false;
-const maxRows = 2500;
+let allowed = null; // ids the server matched for the model/attempt filters (events carry neither field)
+let narrowTimer;
+const maxRows = 500;
 const list = $('events');
 
 function text(row) {
@@ -17,9 +19,11 @@ function text(row) {
 function matches(row) {
   const source = $('source').value;
   const task = $('event-task').value.trim().toLowerCase();
+  const session = $('event-session').value.trim().toLowerCase();
   const search = $('event-search').value.trim().toLowerCase();
-  return (!source || source === row.source || source === row.level) &&
+  return (!allowed || allowed.has(row.id)) && (!source || source === row.source || source === row.level) &&
     (!task || row.task_id?.toLowerCase().includes(task)) &&
+    (!session || row.run_id?.toLowerCase().includes(session)) &&
     (!search || text(row).toLowerCase().includes(search));
 }
 function append(row) {
@@ -39,10 +43,12 @@ function ingest(batch) {
     if (row.id <= last) continue;
     last = row.id;
     rows.push(row);
-    if (rows.length > maxRows) {
-      rows.shift();
-      render();
-    } else if (matches(row)) {
+    // Cap only while following the tail; 'older' loads may exceed it until the next cap.
+    const excess = $('follow').checked ? rows.length - maxRows : 0;
+    if (excess > 1) { rows.splice(0,excess); render(); continue; }
+    if (excess === 1 && matches(rows.shift())) list.firstElementChild?.remove();
+    if (allowed) clearTimeout(narrowTimer), narrowTimer = setTimeout(() => narrow().catch(() => {}), 500);
+    if (matches(row)) {
       if (list.firstElementChild?.textContent === 'Подій за цим фільтром ще немає.') list.replaceChildren();
       append(row);
     }
@@ -64,25 +70,45 @@ export async function connectEvents(onUpdate, onConnection) {
     } catch {}
     finally { refreshing = false; }
   };
-  connection = new EventSource('/api/stream?after=' + last);
-  connection.onmessage = event => {
-    ingest([JSON.parse(event.data)]);
-    onUpdate();
+  let backoff = 1000;
+  let opened = false;
+  let retry;
+  const connect = () => {
+    connection?.close();
+    const query = ['after=' + last, 'token=' + streamTicket, projectQuery()].filter(Boolean).join('&');
+    connection = new EventSource('/api/stream?' + query);
+    connection.onmessage = event => {
+      ingest([JSON.parse(event.data)]);
+      onUpdate();
+    };
+    connection.onopen = () => {
+      opened = true;
+      backoff = 1000;
+      clearInterval(fallback);
+      fallback = null;
+      onConnection('Онлайн · SSE');
+      onUpdate();
+    };
+    connection.onerror = () => {
+      connection.close();
+      // The server rotates streams every ~25 s: a drop after a good open is a quiet resume from `last`.
+      const delay = opened ? 250 : backoff;
+      if (!opened) {
+        onConnection('Перепідключення за ' + delay / 1000 + ' с…');
+        backoff = Math.min(30000, backoff * 2);
+        if (!fallback) {
+          refresh();
+          fallback = setInterval(refresh, 3500);
+        }
+      }
+      opened = false;
+      clearTimeout(retry);
+      retry = setTimeout(connect, delay);
+    };
   };
-  connection.onopen = () => {
-    clearInterval(fallback);
-    fallback = null;
-    onConnection('Онлайн · SSE');
-    onUpdate();
-  };
-  connection.onerror = () => {
-    onConnection('Перепідключення…');
-    if (!fallback) {
-      refresh();
-      fallback = setInterval(refresh, 3500);
-    }
-  };
+  connect();
   window.addEventListener('pagehide', () => {
+    clearTimeout(retry);
     connection.close();
     clearInterval(fallback);
   }, {once:true});
@@ -91,13 +117,27 @@ export function filterEvents(task) {
   $('event-task').value = task;
   render();
 }
-for (const id of ['source','event-task','event-search','follow']) $(id).addEventListener('input', render);
+async function narrow() {
+  const model = $('event-model').value.trim(), attempt = $('event-attempt').value.trim();
+  if (!model && !attempt) { allowed = null; render(); return; }
+  const query = new URLSearchParams({limit:200, model, attempt});
+  for (const [key, value] of [...query]) if (!value) query.delete(key);
+  const found = await api('events?' + query);
+  const known = new Set(rows.map(row => row.id));
+  rows = [...rows, ...found.filter(row => !known.has(row.id))].sort((a, b) => a.id - b.id);
+  last = Math.max(last, rows.at(-1)?.id ?? 0);
+  oldest = rows[0]?.id;
+  allowed = new Set(found.map(row => row.id));
+  render();
+}
+for (const id of ['source','event-task','event-session','event-search','follow']) $(id).addEventListener('input', render);
+for (const id of ['event-model','event-attempt']) $(id).addEventListener('input', action(narrow));
 $('older').onclick = action(async () => {
   if (!oldest) return;
   const older = await api('events?before=' + oldest + '&limit=100');
   if (!older.length) return;
   const scroll = list.scrollHeight - list.scrollTop;
-  rows = [...older,...rows].slice(0,maxRows);
+  rows = [...older,...rows];
   oldest = rows[0].id;
   $('follow').checked = false;
   render();

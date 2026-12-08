@@ -11,10 +11,19 @@ class ProcessTree:
     def __init__(self):
         self.process = None
         self.job = None
+        self.applied = {}
+        self.limit_errors = {}
         self.lock = Lock()
 
-    def launch(self, command, **kwargs):
+    def launch(self, command, *, memory_limit=None, job_memory_limit=None, cpu_percent=None, **kwargs):
+        """Optional OS limits (bytes / percent of all CPUs). `applied` lists only limits the OS accepted;
+        `limit_errors` says why any other requested limit is not in force."""
+        asked = {k: v for k, v in (("process_memory_bytes", memory_limit), ("job_memory_bytes", job_memory_limit),
+                                   ("cpu_percent", cpu_percent)) if v is not None}
+        self.applied = {}
+        self.limit_errors = {}
         if os.name != "nt":
+            self.limit_errors = {k: "unsupported" for k in asked}
             self.process = subprocess.Popen(command, start_new_session=True, **kwargs)
             return self.process
 
@@ -50,6 +59,7 @@ class ProcessTree:
         try:
             if not kernel.SetInformationJobObject(handle,9,ctypes.byref(limits),ctypes.sizeof(limits)):
                 raise ctypes.WinError(ctypes.get_last_error())
+            self._apply_limits(kernel, handle, limits, asked)
             self.process = subprocess.Popen(command, **kwargs)
             if not kernel.AssignProcessToJobObject(handle, int(self.process._handle)):
                 error = ctypes.WinError(ctypes.get_last_error())
@@ -61,6 +71,35 @@ class ProcessTree:
             raise
         self.job = (kernel,handle)
         return self.process
+
+    def _apply_limits(self, kernel, handle, limits, asked):
+        import ctypes
+        from ctypes import wintypes
+
+        flags, mem = 0x2000, {}
+        if "process_memory_bytes" in asked:
+            flags |= 0x100  # JOB_OBJECT_LIMIT_PROCESS_MEMORY
+            limits.memory[0] = mem["process_memory_bytes"] = int(asked["process_memory_bytes"])
+        if "job_memory_bytes" in asked:
+            flags |= 0x200  # JOB_OBJECT_LIMIT_JOB_MEMORY
+            limits.memory[1] = mem["job_memory_bytes"] = int(asked["job_memory_bytes"])
+        if mem:
+            limits.basic.flags = flags
+            if kernel.SetInformationJobObject(handle, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
+                self.applied.update(mem)
+            else:
+                err = str(ctypes.WinError(ctypes.get_last_error()))
+                self.limit_errors.update({k: err for k in mem})
+        if "cpu_percent" in asked:
+            class CpuRate(ctypes.Structure):
+                _fields_ = [("flags", wintypes.DWORD), ("rate", wintypes.DWORD)]
+
+            rate = int(asked["cpu_percent"] * 100)  # 1/100 of a percent of total CPU
+            info = CpuRate(0x1 | 0x4, max(1, min(10000, rate)))  # ENABLE | HARD_CAP
+            if kernel.SetInformationJobObject(handle, 15, ctypes.byref(info), ctypes.sizeof(info)):
+                self.applied["cpu_percent"] = info.rate / 100
+            else:
+                self.limit_errors["cpu_percent"] = str(ctypes.WinError(ctypes.get_last_error()))
 
     def close(self):
         with self.lock:

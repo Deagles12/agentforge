@@ -1,6 +1,6 @@
 import {icon} from './icons.js';
 import {loadHistory,historyRepeat} from './history.js';
-import {$, action, api, cost, date, details, element, notice, num} from './api.js';
+import {$, action, api, cost, date, details, element, getProject, notice, num, setProject} from './api.js';
 import {connectEvents} from './console.js';
 import {loadTasks, stateLabel, taskLabel} from './tasks.js';
 import {loadOverview, renderOverviewStatus, setOverviewHealth, setOverviewStream, tickOverview} from './overview.js';
@@ -14,6 +14,7 @@ let connected = false;
 let timer;
 let statusLoading = false;
 let splitConsole = false;
+let streamOnline = false;
 const activeStates = ['starting','running','stopping'];
 const active = () => activeStates.includes(status?.run?.state);
 const coordinatorName = value => ({claude:'Claude Code',openrouter:'OpenRouter',codex:'Codex'})[value] || 'Codex';
@@ -21,6 +22,7 @@ const storage = {
   get(key) { try { return localStorage.getItem(key); } catch { return null; } },
   set(key,value) { try { localStorage.setItem(key,value); } catch {} },
 };
+const openrouterCommand = 'python -m agentforge.cli openrouter-chat';
 const catalogs = {codex: [], account: [], api: []};
 const customMode = new Set();
 const modelScope = coordinator => coordinator === 'claude' ? $('claude-auth').value : 'codex';
@@ -106,7 +108,7 @@ function startBlocker() {
   const options = coordinatorOptions(coordinator);
   if (!connected || !setup) return 'Сервер AgentForge ще недоступний. Перевір запущене вікно сервера.';
   if (!setup.workspace_ready) return setup.workspace_error || 'Робоча папка недоступна.';
-  if (coordinator==='openrouter') return 'Для OpenRouter відкрий чат OpenCode командою з конфігурації.';
+  if (coordinator==='openrouter') return 'OpenRouter запускається окремо. У папці проєкту виконай: '+openrouterCommand;
   if (!setup[coordinator+'_installed']) return 'CLI '+coordinatorName(coordinator)+' не знайдено в PATH.';
   if (!setup.opencode_installed) return 'OpenCode CLI не знайдено в PATH.';
   if (!setup.key_saved) return 'Збережи ключ OpenRouter у налаштуваннях.';
@@ -135,10 +137,32 @@ function controls() {
                     'claude-model-custom','codex-model-custom','openrouter-model']) {
     $(id).disabled = pending || active();
   }
-  $('start').disabled = pending || active();
+  $('start').disabled = pending || active() || coordinator==='openrouter';
+  $('start').title = coordinator==='openrouter' ? 'OpenRouter: скористайся кнопкою запуску чату в панелі стану' : '';
+  $('tp-launch').hidden = coordinator!=='openrouter';
+  $('launch-chat').disabled = pending || !connected || !setup?.chat_launch;
+  $('launch-chat').title = setup?.chat_launch ? '' : 'Автозапуск доступний на Windows. Скопіюй команду.';
+  renderTopPanel();
   $('stop').disabled = pending || !connected || !(active() || status?.local_scheduler) || status.run.state === 'stopping';
   $('pause').disabled = pending || !connected || !(active() || status?.local_scheduler);
   $('pause').textContent = status?.queue === 'paused' ? 'Відновити чергу' : 'Пауза черги';
+}
+function renderTopPanel() {
+  const coordinator = $('default-coordinator').value;
+  const model = coordinator==='openrouter' ? openrouterModel : modelValue(coordinator);
+  const text = (id,value) => { if ($(id).textContent!==value) $(id).textContent = value; };
+  text('tp-coordinator',coordinatorName(coordinator)+(model?' · '+model:''));
+  text('tp-project',setup?.project || '—');
+  text('tp-queue',status?.queue==='paused'?'на паузі':status?.queue ? 'працює' : '—');
+  const slots = Array.from({length:5},(_,index)=>{
+    const item = element('li',null,'slot-chip');
+    const model = workerModels[index], fallback = workerFallbacks[index];
+    item.dataset.off = String(index>=workerCount);
+    item.textContent = (index+1)+': '+(index>=workerCount?'вимкнено':(model || 'авто')+(fallback?' → '+fallback:''));
+    return item;
+  });
+  const signature = slots.map(node=>node.textContent).join('|');
+  if ($('tp-slots').dataset.signature!==signature) { $('tp-slots').dataset.signature = signature; $('tp-slots').replaceChildren(...slots); }
 }
 function renderRunStatus() {
   const run = status.run;
@@ -169,8 +193,9 @@ async function loadNativeSessions() {
   nativeLoading=true;
   try {
     const rows=await api('native/sessions');
+    $('native-sessions').hidden = page!=='overview' || (!rows.length && !['swarm','direct'].includes(setup?.native_mode));
     $('native-session-list').replaceChildren(...(rows.length ? rows.map(row=>element('p',
-      [coordinatorName(row.coordinator),row.model,row.project,num(row.active)+' активних',num(row.tasks?.completed)+' завершено'].filter(Boolean).join(' · ')))
+      [coordinatorName(row.coordinator),row.model,row.project || setup?.project,num(row.active)+' активних',num(row.tasks?.completed)+' завершено'].filter(Boolean).join(' · ')))
       : [element('small','Активних нативних сесій немає.')]));
   } finally {nativeLoading=false;}
 }
@@ -182,11 +207,11 @@ function route(next, load = true) {
     else button.removeAttribute('aria-current');
   }
   const shown = {
-    overview:['swarm-config','compose','native-sessions','system','overview-metrics','agents','session','overview-charts','secondary-charts','recent'],
+    overview:['top-panel','swarm-config','compose','native-sessions','system','overview-metrics','agents','session','overview-charts','secondary-charts','recent'],
     agents:['agents','agent-inspector'],tasks:['desk','tasks'],console:splitConsole?['desk','console','tasks','split']:['desk','console'],
     usage:['usage'],history:['history'],settings:['settings'],
   };
-  for (const id of ['swarm-config','native-sessions','compose','system','overview-metrics','agents','session','overview-charts','secondary-charts','recent','agent-inspector','desk','console','tasks','split','usage','history','settings']) {
+  for (const id of ['top-panel','swarm-config','native-sessions','compose','system','overview-metrics','agents','session','overview-charts','secondary-charts','recent','agent-inspector','desk','console','tasks','split','usage','history','settings']) {
     $(id).hidden = !shown[next].includes(id);
   }
   $('desk').classList.toggle('single',next!=='console' || !splitConsole);
@@ -251,8 +276,9 @@ function updateOverview() {
 $('open-console').onclick = () => route('console');
 $('overview-period').onchange = action(loadOverview);
 
+let refreshAgain = false;
 async function refresh() {
-  if (statusLoading) return;
+  if (statusLoading) { refreshAgain = true; return; }
   statusLoading = true;
   try {
     status = await api('status?limit=5');
@@ -278,11 +304,15 @@ async function refresh() {
     connected = false;
     setConnection('Поза мережею','bad');
     controls();
-  } finally { statusLoading = false; }
+  } finally {
+    statusLoading = false;
+    if (refreshAgain) { refreshAgain = false; scheduleRefresh(); }
+  }
 }
+// ~4 refreshes/s at most however many SSE events arrive
 function scheduleRefresh() {
   if (timer) return;
-  timer = setTimeout(() => { timer = undefined; refresh(); },200);
+  timer = setTimeout(() => { timer = undefined; refresh(); },250);
 }
 function components() {
   const observed = value => value == null ? '—' : value ? '✓' : '×';
@@ -328,6 +358,7 @@ async function loadSetup(withDiagnostics = false) {
   $('claude-diagnostics').textContent = [setup.claude_version,
     setup.claude_authenticated?'Вхід підтверджено · '+setup.claude_auth_method:setup.claude_error || (setup.claude_installed?'Перевір вхід Claude':'CLI відсутній'),mcp].filter(Boolean).join(' · ');
   $('retries').value = setup.retries ?? '';
+  $('worker-isolation').value = setup.worker_isolation || 'best_effort';
   $('openrouter-consent').checked = setup.openrouter_consent === true;
   $('access-mode').value = setup.access_mode || 'workspace';
   $('access-paths').value = (setup.access_directories || []).join('\n');
@@ -457,6 +488,14 @@ $('stop').onclick = sessionOperation(async () => {
   catch (error) { feedback(error.message,'bad'); throw error; }
 });
 $('pause').onclick = sessionOperation(() => api('run/queue',{action:status.queue==='paused'?'resume':'pause'}));
+$('launch-chat').onclick = action(async () => {
+  await api('openrouter/launch',{});
+  notice('Чат OpenRouter відкрито в окремому вікні консолі.');
+});
+$('copy-command').onclick = action(async () => {
+  await navigator.clipboard.writeText(openrouterCommand);
+  notice('Команду скопійовано. Виконай її в папці проєкту.');
+});
 $('open-workspace').onclick = action(() => api('workspace/open',{}));
 $('diagnostics').onclick = action(async () => {
   $('diagnostics').disabled = true;
@@ -683,7 +722,7 @@ $('save-settings').onclick = async () => {
   }
 };
 const saveAccess = saveConfiguration($('save-access'),()=>({
-  retries:$('retries').valueAsNumber,openrouter_consent:$('openrouter-consent').checked,
+  retries:$('retries').valueAsNumber,worker_isolation:$('worker-isolation').value,openrouter_consent:$('openrouter-consent').checked,
   access_mode:$('access-mode').value,
   access_directories:$('access-paths').value.split('\n').map(value=>value.trim()).filter(Boolean),
 }));
@@ -718,7 +757,9 @@ async function loadUsage() {
   select.replaceChildren(new Option('Усі воркери',''),...runs.map(run => new Option(date(run.started_at)+' · '+run.prompt.slice(0,75),run.id)));
   if (runs.some(run => run.id === chosen)) select.value = chosen;
   const filter = select.value ? '?run='+encodeURIComponent(select.value) : '';
-  const [models,coordinators] = await Promise.all([api('usage'+filter),api('coordinator-usage'+filter)]);
+  const narrow = new URLSearchParams({task:$('usage-task').value.trim(),attempt:$('usage-attempt').value.trim()});
+  for (const [key,value] of [...narrow]) if (!value) narrow.delete(key);
+  const [models,coordinators] = await Promise.all([api('usage'+(filter+(narrow.size?(filter?'&':'?')+narrow:''))),api('coordinator-usage'+filter)]);
   if (ticket!==usageTicket) return;
   const body = $('usage-body');
   const run = runs.find(candidate => candidate.id === select.value) || runs[0];
@@ -729,7 +770,7 @@ async function loadUsage() {
     ['Тривалість',run?.ended_at ? num(Math.round(run.ended_at-run.started_at))+' с' : '—'],
   ]),element('h2','Воркери · за моделлю'));
   if (!models.length) body.append(element('p','Даних про воркерів ще немає.'));
-  const pct = (value,total) => total ? Math.round(100*value/total)+'%' : '—';
+  const pct = (value,total) => total && value != null ? Math.round(100*value/total)+'%' : '—';
   if (coordinators.length) {
     const comparison = element('section',null,'coordinator-comparison');
     for (const row of coordinators) {
@@ -767,8 +808,9 @@ async function loadUsage() {
   }
 }
 $('usage-run').onchange = action(loadUsage);
+for (const id of ['usage-task','usage-attempt']) $(id).addEventListener('input',action(loadUsage));
 route('overview');
-setInterval(()=>loadNativeSessions().catch(()=>{}),4000);
+setInterval(()=>{ if (!streamOnline) loadNativeSessions().catch(()=>{}); },4000);
 refresh();
 const checkComponents = action(async () => {
   $('component-check').disabled = true;
@@ -777,6 +819,28 @@ const checkComponents = action(async () => {
 $('component-check').onclick = checkComponents;
 checkComponents();
 connectEvents(scheduleRefresh,text => {
-  setConnection(text,text.includes('SSE')?'good':'warn');
+  streamOnline = text.includes('SSE');
+  setConnection(text,streamOnline?'good':'warn');
   setOverviewStream(text.includes('SSE')?'online':'fallback');
 });
+
+const projectSelect = $('project-select');
+async function loadProjects() {
+  let rows;
+  try { rows = await api('projects'); } catch { return; }
+  if (!Array.isArray(rows) || !rows.length) return;
+  const chosen = getProject();
+  const known = rows.some(row=>row.root===chosen);
+  const options = rows.map(row=>new Option(row.name+(row.tasks_active?' · '+row.tasks_active+' активних':'')+(row.active?' ●':''),row.root));
+  const signature = options.map(option=>option.value+option.text).join('|');
+  if (projectSelect.dataset.signature!==signature) {
+    projectSelect.dataset.signature = signature;
+    projectSelect.replaceChildren(new Option('Поточний проєкт',''),...options);
+  }
+  projectSelect.value = known ? chosen : '';
+  projectSelect.hidden = false;
+}
+// Reload resets per-project state (event cursor, caches) and reconnects SSE with the new project=.
+projectSelect.onchange = () => { setProject(projectSelect.value); location.reload(); };
+loadProjects();
+setInterval(()=>{ if (!document.hidden) loadProjects(); },30000);

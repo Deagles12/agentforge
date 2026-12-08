@@ -1,13 +1,13 @@
 import {$, api, cost, date, details, element, num} from './api.js';
-import {stateLabel, taskLabel} from './tasks.js';
+import {lifecycle, paintState, stateLabel, taskDetail, tickCountdowns} from './tasks.js';
 import {icon} from './icons.js';
 
 const svgNS = 'http://www.w3.org/2000/svg';
-const colors = ['#758198','#85a9d8','#e8c17b','#bca5dc','#83cba4','#f29a9e','#cf9d92','#48525e'];
+const colors = ['#758198','#85a9d8','#e8c17b','#bca5dc','#83cba4','#f29a9e','#cf9d92','#48525e','#e08a4a'];
 const categories = [
   ['queued','У черзі'],['running','Виконуються'],['testing','Тестуються'],
   ['reviewing','Очікують рев’ю'],['accepted','Прийняті'],['failed','Помилки'],
-  ['rejected','Відхилені'],['cancelled','Скасовані'],
+  ['rejected','Відхилені'],['cancelled','Скасовані'],['recovery_exhausted','Recovery exhausted'],
 ];
 let overview;
 let snapshot;
@@ -23,7 +23,7 @@ const active = state => ['starting','running','testing'].includes(state);
 const fallback = (id,text) => $(id).replaceChildren(element('small',text));
 const modelName = value => value?.split('/').at(-1)?.replace(/:free$/,'');
 const coordinatorName = value => ({claude:'Claude Code',openrouter:'OpenRouter',codex:'Codex'})[value] || 'Codex';
-const selectedCoordinator = () => snapshot?.run?.id && active(snapshot.run.state) ? snapshot.run.coordinator : $('coordinator').value;
+const selectedCoordinator = () => snapshot?.run?.id && active(snapshot.run.state) ? snapshot.run.coordinator : $('default-coordinator').value;
 const sum = values => {
   const known = values.filter(value => typeof value === 'number' && Number.isFinite(value));
   return known.length ? known.reduce((a,b) => a+b,0) : null;
@@ -157,6 +157,10 @@ function metricValues() {
   display('counts',totals ? num(totals.completed)+' / '+num(totals.total) : '—');
   display('accepted-total',num(totals?.accepted));
   display('failed-total',num(totals?.failed));
+  const rows = new Map([...(snapshot?.tasks || []),...(snapshot?.finished_agents || []),...(snapshot?.agents || [])].map(task=>[task.id,task]));
+  const count = status => [...rows.values()].filter(task=>task.status===status).length;
+  display('retrying-total',num(count('retry_wait')));
+  display('exhausted-total',num(totals?.recovery_exhausted ?? count('recovery_exhausted')));
   const input = sum([totals?.input_tokens,overview?.codex_totals?.input_tokens]);
   const output = sum([totals?.output_tokens,overview?.codex_totals?.output_tokens]);
   display('tokens',num(input)+' / '+num(output));
@@ -165,7 +169,7 @@ function metricValues() {
 function diagram(workers,run,openAgent,openSession) {
   const maximum = Math.max(workers.length,snapshot?.max_workers || health?.max_workers || 0);
   const stages = snapshot?.stages;
-  const coordinator = run.id ? run.coordinator : $('coordinator').value;
+  const coordinator = run.id ? run.coordinator : $('default-coordinator').value;
   const signature = JSON.stringify([run.state,run.id,coordinator,run.model,run.mcp_state,workers,stages,maximum]);
   if (signature === graphSignature) return;
   graphSignature = signature;
@@ -195,20 +199,20 @@ function diagram(workers,run,openAgent,openSession) {
       const node = element(worker?'button':'div',null,'topology-node');
       if (worker) {
         node.dataset.nodeKey = worker.id;
-        node.dataset.tone = ['failed','validation_failed'].includes(worker.status) || worker.reviewed && !worker.accepted ? 'bad'
-          : worker.status==='testing' || worker.status==='starting'?'warn'
-          : worker.status==='completed' && !worker.reviewed?'unknown':'good';
+        node.dataset.tone = lifecycle(worker).tone;
         branch.dataset.flow = worker.status==='testing' || worker.status==='completed'?'returning':active(worker.status)?'active':'idle';
         node.onclick = () => openAgent(worker.id);
       }
-      node.append(element('strong',modelName(worker?.model) || (worker ? 'Воркер '+worker.id : 'Слот '+(index+1))),
-        element('span',worker ? taskLabel(worker) : 'Очікування'));
+      const label = element('span',worker ? null : 'Очікування');
+      if (worker) paintState(label,worker);
+      node.append(element('strong',modelName(worker?.model) || (worker ? 'Воркер '+worker.id : 'Слот '+(index+1))),label);
       if (worker) {
         const clock = element('small',duration(worker.started_at,worker.ended_at));
         if (worker.started_at && worker.ended_at==null) clock.dataset.since = worker.started_at;
         const metrics = element('span',null,'node-metrics');
         metrics.append(clock,element('small',tokenText(worker)+' токенів'));
-        node.append(element('small',worker.title),metrics);
+        const detail = taskDetail(worker);
+        node.append(element('small',worker.title),...(detail?[element('small',detail)]:[]),metrics);
       }
       branch.append(node);
       row.append(branch);
@@ -267,6 +271,7 @@ export function renderOverviewStatus(value,{openAgent,openSession}) {
   tickOverview();
 }
 export function tickOverview() {
+  tickCountdowns();
   const run = snapshot?.run;
   display('session-duration',duration(run?.started_at,run?.ended_at));
   for (const node of document.querySelectorAll('#swarm [data-since], #worker-chart [data-since]')) {
@@ -436,7 +441,7 @@ function workerChart() {
     const clock = element('small',duration(worker.started_at));
     if (worker.started_at != null) clock.dataset.since = worker.started_at;
     heading.append(element('strong',modelName(worker.model) || worker.id),clock);
-    const state = element('small',stateLabel(worker.status)+' · 1 поточне завдання');
+    const state = paintState(element('small'),worker);
     row.append(heading,state);
     if (worker.started_at!=null) row.append(bar(elapsed(worker),max,'Тривалість відносно найдовшого активного воркера'));
     return row;

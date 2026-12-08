@@ -1,5 +1,29 @@
 # Progress
 
+## AgentForge 2.0 - stages A-E (branch `feat/af2-stage-a`)
+
+Done, with tests:
+- **A.** Per-project consent policy (`policy.py`) checked before every attempt; worker recovery (attempts, watchdog timeouts, cooldowns/circuit breaker, handoff with task ownership) in `recovery.py`; MCP recovery surface (`agentforge_wait`, `agentforge_cancel_task`, `idempotency_key`, paged `agentforge_result`).
+- **B.** Shared per-project scheduler with session-scoped pause/stop and fair claiming; same-id retry; dependencies ready after integration; validation adapters; acceptance/scope; verified integration; startup recovery of registered projects (never launches workers).
+- **C.** Fair ranking, catalog/capability caches, `WorkerAdapter` (opencode default; experimental `openrouter-direct`, `openai-compatible`), `ContextBuilder`.
+- **D.** Dashboard: `/api/projects`, `project=` parameter, recovery states, same-id retry/cancel, SSE cursor resume, retention prune, settings passthrough.
+- **E.** `agentforge/benchmark.py`, `scripts/benchmark.py`, `scripts/smoke_live.py`. Results and caveats: [docs/benchmark-status.md](docs/benchmark-status.md).
+- Worktree setup uses one resolved workspace path with a lexical containment check and one retry (an intermittent "escaped selected workspace" fatal appeared once in a benchmark; not reproduced, hardened).
+
+- **Follow-up (after the AF-02 pass).** Persistent cooldowns (`CooldownRegistry.persistent`, `cooldowns.json` beside the registry; expired entries load half-open). Job Object limits via `worker_limits` `memory_mb`/`job_memory_mb`/`cpu_percent`, with the applied vs not-in-force result logged per attempt. ctypes RAM/CPU sampling (`agentforge/resources.py`, no psutil) and benchmark columns `service_peak_rss_mb`, `service_cpu_s`, `children_peak_rss_mb`, `children_cpu_s`. Adapter `events()`/`normalize_error` wired into `_supervise`/`_failure`. `add_dependency` same-run rule. `route_evidence` for segmented `recommend_route`. Cross-process wake (`<db dir>/wake`, ~0.1 s). Dashboard token on `/api` GET plus an SSE ticket. In-UI OpenRouter chat launch (Windows; consent, key and model prechecks). Compact Overview. `cleanup-worktrees <repo> [--apply]` CLI.
+- **AF-02 (partial).** `isolation.py`: verified path/git/env checks, `worker_isolation` best_effort|strict, `settings.json` `schema_version` 2 with migration. Orphan worktree cleanup (`cleanup.py`, `cleanup_worktrees(dry_run=True)`, `worktree_retention_days`). Recovery skips projects whose scheduler lock is held; ranking is segmented by kind/stack; wider secrets redaction; automated server-side tests for W19/W20; dashboard attempt/model and Agents filters, mode selector, `worker_isolation` in Settings.
+
+Known limitations / not done:
+- No OS sandbox: OpenCode keeps the real profile, and best_effort validation runs worker-supplied tests on the host. Use a separate account or VM for untrusted tasks.
+- W19 browser check is manual.
+- Cancel and SSE still poll SQLite; only `add_task` touches the cross-process wake file.
+- Job Object limits (`memory_mb`, `job_memory_mb`, `cpu_percent`) were not exercised for enforcement beyond a unit test on this host; unsupported on non-Windows.
+- Codex/Claude workers are not implemented.
+- Direct OpenRouter and OpenAI-compatible adapters are experimental.
+- Coordinator baseline and savings are not measured. RAM/CPU columns exist (ctypes sampling, children are polled lower bounds, null when unknown) but live samples are tiny.
+- Live smoke is n=1 per cell and hits free-tier rate limits.
+- Some spec items are not covered.
+
 ## Native integration
 
 - The local service owns project-bound native worker queues. The stdio bridge forwards MCP calls without spawning a coordinator. The browser is optional.
@@ -39,7 +63,7 @@
 ## Runtime and observability
 
 - Persisted run history, SSE cursor replay, fallback HTTP reads, console filters and export, local diagnostics and settings.
-- Locks prevent simultaneous local scheduler ownership. Windows jobs and Unix process groups own child processes, and the store reconciles interrupted sessions on startup.
+- One shared scheduler per project serves all native sessions. Windows jobs and Unix process groups own child processes, and the store reconciles interrupted sessions on startup.
 
 ## Analytics
 

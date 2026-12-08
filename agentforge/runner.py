@@ -24,8 +24,13 @@ choosing a route. Use scripts for deterministic work and do coupled or high-risk
 work yourself. Enqueue only bounded, independent tasks when the route is
 "worker", with only needed file paths, acceptance criteria and targeted tests.
 Use trial routes only for disposable non-private benchmarks. Start the queue via
-agentforge_start, check status with sensible waits (not a busy loop), and inspect
-the actual worktree diffs. Do not share secrets, commit or push without user
+agentforge_start and follow it with agentforge_wait (bounded, not a busy loop), and
+inspect the actual worktree diffs. Workers retry and switch models automatically:
+never run a local copy of a task that is queued, starting, running, testing or
+retry_wait, and never re-enqueue it. Take a task over yourself only when it is
+recovery_exhausted with fallback_allowed true (see fallback_reason), when delegation
+is denied (Direct mode or no project consent), or tell the user on auth/config_fatal
+errors instead of looping. Cancel with agentforge_cancel_task. Do not share secrets, commit or push without user
 authorization, or overwrite unrelated uncommitted changes. Review, record actual
 acceptance with agentforge_review, integrate accepted changes, record the applied
 result using agentforge_integrated, and run relevant
