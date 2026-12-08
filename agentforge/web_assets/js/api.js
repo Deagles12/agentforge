@@ -24,7 +24,8 @@ export async function api(path, data) {
   const options = data === undefined ? {} : {
     method: 'POST',
     headers: {'X-AgentForge': 'dashboard', 'Content-Type': 'application/json'},
-    body: JSON.stringify(data),
+    // mutating routes act on the default workspace unless the body names the project
+    body: JSON.stringify(project && data && typeof data === 'object' && !Array.isArray(data) && !('project' in data) ? {...data, project} : data),
   };
   // POST routes match the raw path, so only reads carry project=
   const scoped = data === undefined && project ? path + (path.includes('?') ? '&' : '?') + projectQuery() : path;

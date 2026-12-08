@@ -45,9 +45,18 @@ export function tickCountdowns() {
 export function taskDuration(task) {
   return task.started_at ? Math.max(0, Math.floor((task.ended_at || Date.now()/1000) - task.started_at)) + ' с' : null;
 }
+// N/M only while attempts remain; once exhausted show the attempts actually made.
+export function attemptText(task) {
+  const made = Array.isArray(task.attempts) ? task.attempts.length : task.attempt;
+  if (made == null) return null;
+  const live = ['queued','retry_wait','starting','running','testing'].includes(task.status);
+  if (live && task.attempt != null && task.attempts_remaining != null) return 'спроба ' + task.attempt + '/' + (task.attempt + task.attempts_remaining);
+  const count = Math.max(made, task.attempt ?? 0);
+  if (!count) return null;
+  return 'спроба ' + count + (task.status === 'recovery_exhausted' ? ' · вичерпано' : '');
+}
 export function taskDetail(task) {
-  const total = task.attempt != null && task.attempts_remaining != null ? '/' + (task.attempt + task.attempts_remaining) : '';
-  return [task.attempt != null ? 'спроба ' + task.attempt + total : null, task.harness,
+  return [attemptText(task), task.harness,
     task.owner === 'coordinator' ? 'координатор' : null, task.error_category,
     task.fallback_reason, task.status === 'failed' || task.status === 'recovery_exhausted' ? task.error?.slice(0,120) : null,
     taskDuration(task)].filter(Boolean).join(' · ');
@@ -134,10 +143,9 @@ export function lifecycleSections(task) {
   const nodes = [details([
     ['Власник',task.owner === 'coordinator' ? 'Координатор (fallback)' : task.owner ? 'Воркер' : null],
     ['Причина fallback',task.fallback_reason],['Категорія помилки',task.error_category],
-    ['Спроба',task.attempt != null ? task.attempt + (task.attempts_remaining != null ? ' / ' + (task.attempt + task.attempts_remaining) : '') : null],
+    ['Спроба',attemptText(task)?.replace('спроба ','')],
     ['Harness',task.harness],['Покоління',task.generation],
     ['Наступна спроба',task.next_retry_at ? date(task.next_retry_at) : null],
-    ['Recovery',task.recovery ? JSON.stringify(task.recovery) : null],
   ])];
   if (Array.isArray(task.attempts) && task.attempts.length) {
     const table = element('table',null,'attempts-table');
