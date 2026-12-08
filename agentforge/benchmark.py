@@ -2,7 +2,8 @@
 
 `fixture` mode runs scripted fake workers (no model inference at all); `live` mode runs the real OpenCode harness
 with free OpenRouter models. Rows carry `mode`, so fixture numbers are never mistaken for live ones.
-Unknown metrics are None (null), never 0. Failed and blocked runs stay in every reliability statistic.
+Unknown metrics are None (null), never 0. RAM/CPU: `service_*` is the benchmark process (peak RSS is its lifetime peak,
+CPU the delta over the run); `children_*` sums every descendant (workers, git, checks), polled, so a lower bound. Failed and blocked runs stay in every reliability statistic.
 """
 from __future__ import annotations
 
@@ -29,6 +30,7 @@ from .config import Settings
 from .credentials import redact
 from .db import TERMINAL
 from .orchestrator import AgentForge
+from .resources import TreeSampler
 
 BLOCKING = {'auth', 'global_quota', 'model_rate_limit', 'model_unavailable', 'config_fatal'}
 RECOVERY = dict(backoff=[0.05, 0.05, 0.05], jitter=0, startup_timeout=1.5, idle_timeout=3, exec_timeout=30,
@@ -154,16 +156,6 @@ def _sum(attempts: list[dict], key: str):
     return sum(values) if values else None
 
 
-def _service_load() -> dict:
-    try:
-        import psutil
-    except ImportError:
-        return {'ram_mb': None, 'cpu_s': None}
-    proc = psutil.Process()
-    times = proc.cpu_times()
-    return {'ram_mb': round(proc.memory_info().rss / 2**20, 1), 'cpu_s': round(times.user + times.system, 2)}
-
-
 def run_once(scenario: Scenario, *, mode: str, workers: int, repeat: int, seed: int, timeout: float | None = None) -> dict:
     timeout = timeout or (60 if mode == 'fixture' else 300)
     rng = random.Random(f'{seed}:{repeat}')
@@ -214,6 +206,8 @@ def run_once(scenario: Scenario, *, mode: str, workers: int, repeat: int, seed: 
             agent.delegation_check = lambda: delegation_denied(repo, global_settings=glob)
         for p in patches:
             p.start()
+        sampler = TreeSampler()
+        sampler.start()
         started = time.time()
         ids: dict[str, str] = {}
         handled: set[str] = set()
@@ -239,15 +233,16 @@ def run_once(scenario: Scenario, *, mode: str, workers: int, repeat: int, seed: 
                     break
                 time.sleep(0.1)
             row['duration_s'] = round(time.time() - started, 3)
-            row.update(_service_load())
         finally:
+            sampler.stop()
             agent.stop()
             if agent._thread:
                 agent._thread.join(15)
             for p in patches:
                 p.stop()
+        row.update(sampler.result())
         rows = {k: agent.store.task(i) for k, i in ids.items()}
-        passed = [_safe(t.check, repo) for t in scenario.tasks]
+        passed =[_safe(t.check, repo) for t in scenario.tasks]
         passed_by_key = [dict(zip((t.key for t in scenario.tasks), passed))[k] for k in rows]
         attempts = [a for r in rows.values() for a in r['attempts']]
         firsts = [a['started_at'] for a in attempts]
@@ -351,7 +346,8 @@ def summary_markdown(rows: list[dict]) -> str:
 COLUMNS = ['mode', 'inference', 'scenario', 'workers', 'repeat', 'seed', 'tasks', 'status', 'blocker', 'success',
            'checks_passed', 'accepted_rate', 'integrated_rate', 'recovery_success', 'fallback_rate', 'duration_s',
            'ttfa_s', 'attempts', 'retries', 'input_tokens', 'output_tokens', 'cached_input_tokens',
-           'cache_creation_tokens', 'cost_usd', 'ram_mb', 'cpu_s', 'models']
+           'cache_creation_tokens', 'cost_usd', 'service_peak_rss_mb', 'service_cpu_s', 'children_peak_rss_mb',
+           'children_cpu_s', 'models']
 
 
 def write_results(rows: list[dict], out_dir: Path, mode: str, extra: dict | None = None) -> tuple[Path, Path]:

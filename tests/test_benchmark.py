@@ -43,12 +43,13 @@ class AggregationTests(unittest.TestCase):
 
     def test_write_results_json_and_csv(self):
         with tempfile.TemporaryDirectory() as tmp:
-            js, cs = write_results([row(ram_mb=None, blocker='x')], Path(tmp) / 'out', 'fixture')
+            js, cs = write_results([row(service_peak_rss_mb=None, children_cpu_s=1.5, blocker='x')], Path(tmp) / 'out', 'fixture')
             data = json.loads(js.read_text())
             self.assertEqual((data['mode'], data['rows'][0]['mode'], len(data['summary'])), ('fixture', 'fixture', 1))
             with cs.open(newline='') as f:
                 (r,) = list(csv.DictReader(f))
-            self.assertEqual((r['mode'], r['ram_mb'], r['blocker']), ('fixture', '', 'x'))
+            self.assertEqual((r['mode'], r['service_peak_rss_mb'], r['children_cpu_s'], r['blocker']), ('fixture', '', '1.5', 'x'))
+            self.assertIsNone(data['rows'][0]['service_peak_rss_mb'])
 
     def test_live_cap_budget_and_blocked_stop(self):
         calls = []
@@ -77,6 +78,9 @@ class FixtureRunTests(unittest.TestCase):
         self.assertIsNone(r['input_tokens'])  # fixture workers report no usage: unknown is null, not 0
         self.assertIsNone(r['cost_usd'])
         self.assertIsNone(r['recovery_success'])
+        for key in ('service_peak_rss_mb', 'service_cpu_s', 'children_peak_rss_mb', 'children_cpu_s'):
+            self.assertIn(key, r)  # a number where measurable, otherwise None; never a fabricated 0
+            self.assertTrue(r[key] is None or r[key] >= 0)
 
     def test_controlled_failure_recovers(self):
         r = run_once(scenarios()['controlled_worker_failure'], mode='fixture', workers=3, repeat=1, seed=0)

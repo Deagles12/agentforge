@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import json
+import os
 import random
 import re
+import tempfile
 import threading
 import time
 from dataclasses import asdict, dataclass, fields
 from enum import Enum
+from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 
@@ -116,18 +120,67 @@ def classify_failure(exit_code: int, output: str = "", *, timeout_kind: str | No
 class CooldownRegistry:
     MAX_SECONDS = 3600.0
 
-    def __init__(self, clock: Callable[[], float] = time.monotonic, default_seconds: float = 600.0) -> None:
+    def __init__(self, clock: Callable[[], float] = time.monotonic, default_seconds: float = 600.0,
+                 path: str | os.PathLike | None = None, wall: Callable[[], float] = time.time) -> None:
+        """`path` turns persistence on (see `persistent()`); the file stores wall-clock expiry because `clock`
+        (monotonic) means nothing after a restart."""
         self._clock = clock
+        self._wall = wall
         self._default = default_seconds
+        self._path = Path(path) if path else None
+        self._loaded = self._path is None
         self._lock = threading.Lock()
         self._entries: dict[str, dict[str, Any]] = {}
+
+    @classmethod
+    def persistent(cls, default_seconds: float = 600.0) -> "CooldownRegistry":
+        from .projects import registry_file  # lazy: projects imports this module
+        return cls(default_seconds=default_seconds, path=registry_file().parent / "cooldowns.json")
+
+    def _load(self) -> None:
+        # An entry that expired is kept as half-open (its duration seeds the next backoff) until a further
+        # `duration` has passed, then it is dropped.
+        if self._loaded:
+            return
+        self._loaded = True
+        try:
+            data = json.loads(self._path.read_text(encoding="utf-8"))
+            now_wall, now = self._wall(), self._clock()
+            for key, e in data.items():
+                until_wall, duration = float(e["until_wall"]), float(e["duration"])
+                if until_wall + duration > now_wall:
+                    self._entries[str(key)] = {"until": now + (until_wall - now_wall), "duration": duration,
+                                               "probing": False}
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            self._entries = {}
+
+    def _save(self) -> None:
+        if self._path is None:
+            return
+        offset = self._wall() - self._clock()
+        data = {k: {"until_wall": e["until"] + offset, "duration": e["duration"]} for k, e in self._entries.items()}
+        try:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            handle, temp = tempfile.mkstemp(dir=self._path.parent, prefix="cooldowns.", suffix=".tmp")
+            try:
+                with os.fdopen(handle, "w", encoding="utf-8") as stream:
+                    json.dump(data, stream)
+                os.replace(temp, self._path)
+            except BaseException:
+                Path(temp).unlink(missing_ok=True)
+                raise
+        except OSError:
+            pass  # persistence is best effort; the in-memory breaker still works
 
     def trip(self, key: str, seconds: float | None = None) -> None:
         duration = self._default if seconds is None else seconds
         with self._lock:
+            self._load()
             self._entries[key] = {"until": self._clock() + duration, "duration": duration, "probing": False}
+            self._save()
 
     def _state(self, key: str) -> str:
+        self._load()
         e = self._entries.get(key)
         if e is None:
             return "closed"
@@ -139,6 +192,7 @@ class CooldownRegistry:
 
     def remaining(self, key: str) -> float:
         with self._lock:
+            self._load()
             e = self._entries.get(key)
             return max(0.0, e["until"] - self._clock()) if e else 0.0
 
@@ -154,16 +208,21 @@ class CooldownRegistry:
 
     def record_success(self, key: str) -> None:
         with self._lock:
-            self._entries.pop(key, None)
+            self._load()
+            if self._entries.pop(key, None) is not None:
+                self._save()
 
     def record_failure(self, key: str) -> None:
         with self._lock:
+            self._load()
             e = self._entries.get(key)
             duration = min((e["duration"] if e else self._default / 2) * 2, self.MAX_SECONDS)
             self._entries[key] = {"until": self._clock() + duration, "duration": duration, "probing": False}
+            self._save()
 
     def snapshot(self) -> dict[str, dict[str, Any]]:
         with self._lock:
+            self._load()
             return {k: {"state": self._state(k), "remaining": max(0.0, e["until"] - self._clock())}
                     for k, e in self._entries.items()}
 
