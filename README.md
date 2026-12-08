@@ -12,11 +12,13 @@ AgentForge is designed to keep planning, review, and integration in the main cod
 - Interactive OpenRouter coordinator through OpenCode, restricted to a selected free model with tool support.
 - Configurable swarm of up to five parallel workers, with automatic or manual model selection, roles, and fallback models.
 - Free OpenRouter worker catalog and saved swarm configurations.
-- Project-scoped task queues, dependencies, retries, and isolated Git worktrees.
+- Project-scoped task queues with a shared scheduler, integration-gated dependencies, automatic worker recovery and isolated Git worktrees (not a security sandbox).
 - Coordinator-controlled validation, review, and integration of worker changes.
 - Local dashboard with system health, active sessions, agent inspection, task history, logs, and usage charts.
 - Persistent SQLite state and live updates through Server-Sent Events (SSE).
 - Optional standalone prompt execution using Codex or Claude Code.
+- Pluggable worker harnesses (OpenCode by default; experimental direct OpenRouter and OpenAI-compatible adapters).
+- Benchmark and smoke tooling for AgentForge's own plumbing.
 
 ## How it works
 
@@ -176,7 +178,7 @@ For normal work on existing repositories, use native integration instead of copy
 
 ## Project consent (breaking change)
 
-Sending a project's code to external models now needs **explicit per-project consent**. The old default (consent on unless disabled) was removed:
+Sending a project's code to external models needs **explicit per-project consent**. There is no default-on:
 
 ```powershell
 python -m agentforge.cli project-consent D:\git\my-project allow   # one time per repository
@@ -185,12 +187,11 @@ python -m agentforge.cli project-consent D:\git\my-project revoke
 
 - Delegation is allowed only when the global setting `openrouter_consent` is on, the mode is not Direct, and `<project>/.agentforge/settings.json` contains `"openrouter_consent": true`. A missing file or key means denied.
 - One policy (`agentforge/policy.py`) is used by the native gateway, the standalone MCP server and `agentforge.cli enqueue`. The scheduler re-checks it before every attempt, so revoking consent stops new calls and retries immediately.
-- The `Settings.openrouter_consent` dataclass default is still `True`; only the explicit value in the project's settings file counts.
-- Git worktrees are **not** a security sandbox: a worker process can still reach files outside its worktree with your user rights. Real isolation (AF-02) is not done yet; only delegate projects you are willing to expose to the worker model.
+- Git worktrees are **not** a security sandbox: a worker process can still reach files outside its worktree with your user rights, and validation tests run on the host. Only delegate projects you are willing to expose to the worker model.
 
 ## Worker recovery
 
-Failed worker attempts are retried and switched to other free models automatically; state is stored in SQLite (`attempts` rows, task `status`, `owner`). The policy comes from `RecoveryPolicy` in `agentforge/recovery.py` and can be overridden with a `recovery` object in `settings.json`.
+Failed worker attempts are retried and switched to other free models automatically; state is stored in SQLite (`attempts` rows, task `status`, `owner`). The policy comes from `RecoveryPolicy` in `agentforge/recovery.py`. Override it with a `recovery` object in `settings.json`; `max_attempts` (not the legacy `retries` setting) bounds attempts.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -204,12 +205,40 @@ Failed worker attempts are retried and switched to other free models automatical
 | `recovery_budget` | 300 s | Time since the first failure before giving up |
 | `cooldown_seconds` | 600 s | Model cooldown after a rate limit without `retry-after` |
 
+Other worker-related settings keys (validated on save):
+
+| Key | Meaning |
+|---|---|
+| `worker_harnesses` | Per worker slot harness name: `opencode` (default, also for empty), `openrouter-direct` or `openai-compatible` (both experimental). |
+| `openai_base_url` | Base URL for `openai-compatible`; empty means the adapter's own default. |
+| `worker_limits` | Limits for direct harnesses: `max_iterations` 12, `max_tool_calls` 30, `max_context_tokens` 24000, `max_output_tokens` 4000, `wall_seconds` (none). Values must be positive; unknown keys are rejected. |
+| `dependency_ready` | `integrated` (default) or `completed`: when a `code_change` dependency counts as ready. |
+
 Task statuses: `queued`, `starting`, `running`, `testing`, `retry_wait` (next attempt scheduled, see `next_retry_at`), `completed`, `validation_failed`, `recovery_exhausted`, `failed`, `cancelled`, `blocked`.
 
 - **Cooldowns and circuit breaker.** A rate-limited or unavailable model is skipped (`model:<id>` circuit open) until its cooldown ends; then one probe attempt is allowed (half-open). A global quota error opens `account:openrouter`. `agentforge_recommend` reports `limited: true` only when every discovered free model is cooling down.
-- **Handoff to the coordinator.** When recovery gives up the task becomes `recovery_exhausted` with `owner: coordinator`, `fallback_allowed: true` and a `fallback_reason`. Only then should the coordinator redo it locally. Auth and fatal configuration errors are not retried; tell the user. Partial worktrees of failed attempts are kept and listed in the `recovery.attempts` of `agentforge_result`.
+- **Handoff to the coordinator.** When recovery gives up the task becomes `recovery_exhausted` with `owner: coordinator`, `fallback_allowed: true` and a `fallback_reason`. Only then should the coordinator redo it locally. Auth and fatal configuration errors are not retried; tell the user. Partial worktrees of failed attempts are kept and listed in the `recovery.attempts` of `agentforge_result`. Worktree setup is retried once before a `config_fatal` handoff.
+- **Retry keeps the task id.** A manual retry re-queues the same task row; attempt history is kept, numbering stays monotonic and the attempt budget restarts.
 - **MCP surface.** `agentforge_status` adds a `recovery` view per task, `recovery_active` and `coordinator_may_take`. `agentforge_wait` is a bounded long poll (max 25 s), `agentforge_cancel_task` cancels a task, `agentforge_enqueue` accepts `idempotency_key` so a repeated request returns the same task, and `agentforge_result` pages the diff with `offset`/`limit` and includes new untracked files.
-- **Known limits.** The cooldown registry is in memory: it is per service process and lost on restart. Stage B-E items (see [PROGRESS.md](PROGRESS.md)) are not implemented.
+
+## AgentForge 2.0 overview (stages A-E)
+
+- **A. Recovery and consent:** watchdog timeouts, attempts, cooldowns/circuit breaker, coordinator handoff, task ownership, explicit per-project consent.
+- **B. Scheduler:** one shared scheduler per project for all native sessions (session-scoped pause/stop, round-robin claiming), same-id retry, dependencies ready only after integration, validation adapters (unittest modules, `pytest:<path>`, `npm:<script>`; a missing runner is `skipped`), acceptance/scope checks (scope violations warn), verified integration, and startup recovery of every project in the registry (it never launches workers).
+- **C. Routing and harnesses:** fair model ranking over all attempts (Wilson/Beta scores, bounded token/latency penalties), TTL caches for the model catalog and capability probes, `WorkerAdapter` harnesses (OpenCode default; experimental `openrouter-direct` and `openai-compatible` child processes with hard scope/iteration limits; unsupported limits are stated, not claimed), and a `ContextBuilder` that builds the worker prompt.
+- **D. Dashboard:** `/api/projects` and a `project=` parameter on reads and actions, recovery states in the task views, same-id retry and cancel, SSE with `Last-Event-ID`/`after` cursor resume, hourly retention prune (events, logs and usage samples by count and age; unfinished or unreviewed tasks are kept), settings passthrough for the keys above.
+- **E. Benchmarks:** `agentforge/benchmark.py`, `scripts/benchmark.py`, `scripts/smoke_live.py`. Numbers and caveats are only in [benchmark status](docs/benchmark-status.md); this README makes no savings claim.
+
+## Known limitations / not done
+
+- **AF-02 real filesystem isolation is not implemented.** A git worktree is not a sandbox, and validation tests run on the host.
+- The cooldown registry is in memory: lost on service restart.
+- Orphan worktree and branch cleanup is not implemented; worktrees of failed attempts are kept on purpose.
+- W19 (dashboard) is tested only server-side plus a manual browser check; there is no automated browser test.
+- The direct OpenRouter and OpenAI-compatible adapters are experimental.
+- Coordinator baseline and token/cost savings are not measured; RAM/CPU of the service are not measured.
+- The live smoke run is n=1 and hit free-tier rate limits.
+- Some spec items are not covered; see [PROGRESS.md](PROGRESS.md).
 
 ## Files, permissions, and privacy
 
@@ -260,11 +289,23 @@ Diagnostic files are written to `workspace/.agentforge/debug/`. Review logs for 
 
 ## Development and project status
 
-Run the test suite from the repository root:
+Windows setup and run, from the repository root:
 
 ```powershell
-python -m unittest discover -v
+git clone https://github.com/Deagles12/agentforge.git; cd agentforge   # no pip install needed (standard library only)
+python -m agentforge.cli project-consent D:\git\my-project allow
+.\Start-AgentForge.cmd                  # dashboard at http://127.0.0.1:8765
 ```
+
+Register Codex or Claude Code as described in [Native chat integration](#native-chat-integration-recommended).
+
+```powershell
+python -m unittest discover -v                    # full test suite (about 2.5 minutes)
+python scripts/benchmark.py                       # fixture benchmark, no model inference; see --help
+python scripts/smoke_live.py --fixture            # smoke run with scripted workers
+```
+
+`scripts/smoke_live.py` without `--fixture` uses real OpenCode and free OpenRouter models and needs a saved key.
 
 - [Development progress and known limitations](PROGRESS.md)
 - [Changelog](CHANGELOG.md)

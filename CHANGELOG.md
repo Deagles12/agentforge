@@ -17,6 +17,14 @@
 - Validation: states `not_requested|passed|failed|timed_out|skipped`; allow-listed adapters `pytest:<path>` and `npm:<script>` next to unittest modules; missing runner -> `skipped`.
 - `code_change` results store `acceptance_json` (changed, untracked, `scope_violations`); scope violations warn but do not fail.
 
+## AgentForge 2.0 - stages C-E
+
+- C: fair model ranking (Wilson/Beta, bounded penalties), TTL caches for catalog and `run --help`, `WorkerAdapter` (opencode default; experimental `openrouter-direct` and `openai-compatible`; settings `worker_harnesses`, `openai_base_url`, `worker_limits`), `ContextBuilder`.
+- D: dashboard `/api/projects` and `project=` parameter, recovery states, same-id retry and cancel, SSE cursor resume, retention prune, settings passthrough.
+- B: verified integration and startup recovery of registered projects (never launches workers).
+- E: benchmark runner and `scripts/smoke_live.py`; numbers in `docs/benchmark-status.md`.
+- Fix: worktree setup no longer re-resolves the not-yet-created path; containment is a lexical check against the workspace resolved once, and setup is retried once before `config_fatal`.
+
 ## Unreleased
 
 - Added an authenticated loopback gateway for native Codex and Claude Code MCP clients, project-scoped session binding and worker result retrieval.

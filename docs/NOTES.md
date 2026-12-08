@@ -5,7 +5,7 @@ Format: `D## [tag] decision` (one line). Superseded: strike it through and point
 Tags: tech, sec, tool, open.
 
 ## Index
-- Tech: D01, D02, D03, D04, D05, D08, D09, D10, D11, D12
+- Tech: D01, D02, D03, D04, D05, D08, D09, D10, D11, D12, D13
 - Security: D06
 - Open: D07
 
@@ -21,6 +21,7 @@ Tags: tech, sec, tool, open.
 - D10 [tech] One shared scheduler per project (hub) for all native sessions; pause/stop are session-scoped; startup recovery covers all projects in `projects.json` and never launches workers.
 - D11 [tech] Model ranking uses Wilson/Beta scores over all attempts plus bounded token/latency penalties (never proportional to task count); structured routing params beat the English regex fallback; catalog and `run --help` are cached with TTL and single-flight.
 - D12 [tech] Worker harnesses go through `WorkerAdapter` (opencode default; `openrouter-direct` and `openai-compatible` are experimental child processes `agentforge.direct_worker` with hard scope/iteration limits). Unsupported limits are stated, never claimed.
+- D13 [tech] Worktree containment check is lexical (normcase/commonpath against a workspace key set once in `__init__`) and setup is retried once before CONFIG_FATAL; the rare 'escaped workspace' fatal was not reproduced.
 
 ## Open questions
 - D07 [open] AF-02 real filesystem isolation for workers and test execution; cooldown registry is in-memory only (lost on restart).

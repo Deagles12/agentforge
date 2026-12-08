@@ -116,6 +116,7 @@ class AgentForge:
         self.workspace = validate_workspace(workspace)
         self.root = self.workspace / ".agentforge"
         self.worktrees = self.root / "worktrees"
+        self._workspace_key = os.path.normcase(os.path.normpath(self.workspace))
         self.store = store or Store(self.root / "state.sqlite3")
         self.settings = settings or Settings.load()
         self._stop = threading.Event()
@@ -131,6 +132,27 @@ class AgentForge:
         self.policy = RecoveryPolicy.from_dict(self.settings.recovery)
         self.cooldowns = CooldownRegistry(default_seconds=self.policy.cooldown_seconds)
         self.delegation_check: Callable[[], str | None] | None = None
+
+    def _create_worktree(self, name: str, worktree: Path, base: str) -> None:
+        # Lexical containment on the already-resolved workspace: resolving a path that is
+        # being created concurrently is racy on Windows. One retry covers transient failures.
+        for attempt in (1,2):
+            try:
+                key = os.path.normcase(os.path.normpath(worktree))
+                if os.path.commonpath([key,self._workspace_key]) != self._workspace_key:
+                    raise RuntimeError("Worktree path escaped selected workspace")
+                self.worktrees.mkdir(parents=True, exist_ok=True)
+                if worktree.exists():
+                    raise RuntimeError(f"Worktree already exists; inspect it before retrying: {worktree}")
+                added = subprocess.run(["git","-C",str(self.workspace),"worktree","add","-b","agentforge/"+name,str(worktree),base],
+                                       capture_output=True,text=True,timeout=30)
+                if added.returncode:
+                    raise RuntimeError(added.stderr.strip() or "Git worktree creation failed")
+                return
+            except Exception:
+                if attempt == 2:
+                    raise
+                time.sleep(0.5)
 
     def enqueue(self, title: str, prompt: str, depends_on: list[str] | None = None,
                 context: str = "", files: list[str] | None = None, tests: list[str] | None = None,
@@ -592,15 +614,7 @@ class AgentForge:
             suffix = '' if number == 1 else f'-a{number}'
             worktree = self.worktrees / (task_id+suffix)
             try:
-                if not is_within(worktree, self.workspace):
-                    raise RuntimeError("Worktree path escaped selected workspace")
-                self.worktrees.mkdir(parents=True, exist_ok=True)
-                if worktree.exists():
-                    raise RuntimeError(f"Worktree already exists; inspect it before retrying: {worktree}")
-                added = subprocess.run(["git","-C",str(self.workspace),"worktree","add","-b","agentforge/"+task_id+suffix,str(worktree),base],
-                                       capture_output=True,text=True,timeout=30)
-                if added.returncode:
-                    raise RuntimeError(added.stderr.strip() or "Git worktree creation failed")
+                self._create_worktree(task_id+suffix,worktree,base)
             except Exception as exc:
                 self._handoff(task_id,generation,f'fatal: {Category.CONFIG_FATAL.value}: {exc}',Category.CONFIG_FATAL.value)
                 return

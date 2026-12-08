@@ -1,22 +1,24 @@
 # Progress
 
-## AgentForge 2.0 - stage A
+## AgentForge 2.0 - stages A-E (branch `feat/af2-stage-a`)
 
-Done:
-- AF-01 consent policy at policy level: one check for native, standalone MCP and CLI, explicit per-project consent, re-validated before every attempt (W17, W20, W24).
-- AF-03/AF-04 worker recovery and coordinator handoff (state in SQLite, policy in `recovery.py`).
-- MCP/native recovery surface: status recovery view, `agentforge_wait`, `agentforge_cancel_task`, `idempotency_key`, paged `agentforge_result` with untracked files, cooldown-aware `agentforge_recommend`; skills and coordinator guide updated.
-- W01-W11 and W21-W24 are covered by tests (W17, W18, W20, W22, W24 in `tests/test_policy_entrypoints.py`).
+Done, with tests:
+- **A.** Per-project consent policy (`policy.py`) checked before every attempt; worker recovery (attempts, watchdog timeouts, cooldowns/circuit breaker, handoff with task ownership) in `recovery.py`; MCP recovery surface (`agentforge_wait`, `agentforge_cancel_task`, `idempotency_key`, paged `agentforge_result`).
+- **B.** Shared per-project scheduler with session-scoped pause/stop and fair claiming; same-id retry; dependencies ready after integration; validation adapters; acceptance/scope; verified integration; startup recovery of registered projects (never launches workers).
+- **C.** Fair ranking, catalog/capability caches, `WorkerAdapter` (opencode default; experimental `openrouter-direct`, `openai-compatible`), `ContextBuilder`.
+- **D.** Dashboard: `/api/projects`, `project=` parameter, recovery states, same-id retry/cancel, SSE cursor resume, retention prune, settings passthrough.
+- **E.** `agentforge/benchmark.py`, `scripts/benchmark.py`, `scripts/smoke_live.py`. Results and caveats: [docs/benchmark-status.md](docs/benchmark-status.md).
+- Worktree setup uses one resolved workspace path with a lexical containment check and one retry (an intermittent "escaped selected workspace" fatal appeared once in a benchmark; not reproduced, hardened).
 
-Not done:
-- AF-02 real filesystem isolation of workers and test execution. Git worktrees are not a sandbox.
-- W12-W16 and W19 are not covered yet; W17, W18 and W20 are covered only at the entrypoint level described above.
-- The cooldown registry is in memory only and is lost on restart.
-- Stages B-E are not started.
-
-## AgentForge 2.0 - stage B (B1: store, scheduler, validation)
-
-Done: AF-05 (shared scheduler, per-run cancel/pause, fairness), AF-06 (retry keeps task id), AF-07 (integration-gated dependencies, base from integrated commit), validation adapters and states, acceptance/scope violations, wake event; W12, W15, W16 covered in `tests/test_dag_acceptance.py`.
+Known limitations / not done:
+- AF-02 real filesystem isolation: not implemented. Worktrees are not a sandbox; tests run on the host.
+- Cooldown registry is in memory only.
+- Orphan worktree/branch cleanup is not implemented.
+- W19 is only server-side tested plus a manual browser check.
+- Direct OpenRouter and OpenAI-compatible adapters are experimental.
+- Coordinator baseline and savings are not measured; RAM/CPU are not measured.
+- Live smoke is n=1 and hit free-tier rate limits.
+- Some spec items are not covered.
 
 ## Native integration
 
@@ -57,7 +59,7 @@ Done: AF-05 (shared scheduler, per-run cancel/pause, fairness), AF-06 (retry kee
 ## Runtime and observability
 
 - Persisted run history, SSE cursor replay, fallback HTTP reads, console filters and export, local diagnostics and settings.
-- Locks prevent simultaneous local scheduler ownership. Windows jobs and Unix process groups own child processes, and the store reconciles interrupted sessions on startup.
+- One shared scheduler per project serves all native sessions. Windows jobs and Unix process groups own child processes, and the store reconciles interrupted sessions on startup.
 
 ## Analytics
 
