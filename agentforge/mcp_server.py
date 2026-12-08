@@ -13,7 +13,7 @@ from .policy import delegation_denied
 from .credentials import redact
 from .providers import discover_models
 from .runtime import get_project, project_settings, service, set_project
-from .routing import recommend_route, rank_models, route_args
+from .routing import recommend_route, rank_models, route_args, route_evidence
 
 
 TOOLS = [
@@ -60,7 +60,7 @@ class Server:
                                min_context=args.get("min_context"),
                                segment_stats=service(project).store.model_stats(kind,stack) if project and (kind or stack) else None)
             best=ranked[0] if ranked else {"reviewed":0,"accepted_rate":0.0,"id":None}
-            return {**recommend_route(args["prompt"],accepted_rate=best["accepted_rate"],samples=best["reviewed"],**route_args(args)),"model":best.get("id"),"model_performance":stats}
+            return {**recommend_route(args["prompt"],**route_evidence(best),**route_args(args)),"model":best.get("id"),"model_performance":stats}
         if name == "agentforge_status":
             project = get_project()
             if not project:

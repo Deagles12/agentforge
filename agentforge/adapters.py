@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import os
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 from urllib.parse import urlparse
@@ -35,6 +35,7 @@ class LaunchSpec:
     argv: list[str]
     cwd: Path
     env: dict[str, str]
+    limits: dict = field(default_factory=dict)  # resources.limits_from output: ProcessTree.launch kwargs
 
 
 @dataclass(frozen=True)
@@ -87,7 +88,7 @@ class OpenCodeAdapter:
         return env
 
     def start(self, spec):
-        return _orchestrator().launch_worker(spec.argv, spec.cwd, spec.env)
+        return _orchestrator().launch_worker(spec.argv, spec.cwd, spec.env, **({'limits': spec.limits} if spec.limits else {}))
 
     def events(self, line):
         try:
@@ -167,7 +168,7 @@ class _DirectAdapter(OpenCodeAdapter):
         return env
 
     def start(self, spec):
-        return _orchestrator().launch_worker(spec.argv, spec.cwd, spec.env)
+        return _orchestrator().launch_worker(spec.argv, spec.cwd, spec.env, **({'limits': spec.limits} if spec.limits else {}))
 
     def normalize_usage(self, lines):
         usage = super().normalize_usage(lines)

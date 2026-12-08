@@ -31,6 +31,7 @@ except ImportError:
     cached_isolation_flags = invalidate_catalog = None
 from .routing import rank_models
 from .diagnostics import trace
+from .resources import limits_from
 from .process_tree import ProcessTree, WorkspaceLock
 
 RATE_LIMIT=re.compile(r"429|rate[-_ ]limit|free-models-per-day")
@@ -68,9 +69,9 @@ def compute_acceptance(worktree: Path, base: str | None, files: list[str]) -> di
     return {'changed':sorted(changed),'scope_violations':outside,'untracked':sorted(untracked)}
 
 
-def launch_worker(command: list[str], cwd: Path, env: dict[str,str]) -> subprocess.Popen:
+def launch_worker(command: list[str], cwd: Path, env: dict[str,str], limits: dict | None = None) -> subprocess.Popen:
     tree = ProcessTree()
-    process = tree.launch(command,cwd=cwd,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
+    process = tree.launch(command,**(limits or {}),cwd=cwd,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT,text=True,encoding="utf-8",errors="replace")
     process.agentforge_tree = tree
     return process
@@ -131,7 +132,7 @@ class AgentForge:
         self.openrouter_only = os.environ.get('AGENTFORGE_OPENROUTER_ONLY') == '1'
         self.stop_when_drained = False
         self.policy = RecoveryPolicy.from_dict(self.settings.recovery)
-        self.cooldowns = CooldownRegistry(default_seconds=self.policy.cooldown_seconds)
+        self.cooldowns = CooldownRegistry.persistent(default_seconds=self.policy.cooldown_seconds)
         self.delegation_check: Callable[[], str | None] | None = None
 
     def cleanup_worktrees(self, dry_run: bool = True) -> dict:
@@ -256,6 +257,7 @@ class AgentForge:
         with ThreadPoolExecutor(max_workers=limit) as pool:
             futures = {}
             while not self._stop.is_set():
+                seen = self.store.wake_stamp()
                 if self.store.get_control("queue", "running") == "running":
                     slots = limit - len(futures)
                     if slots > 0:
@@ -295,7 +297,9 @@ class AgentForge:
                     except Exception as exc:
                         self.store.update_task(task_id, status="failed", error=redact(exc))
                         self.store.log(task_id, "ERROR", redact(exc))
-                self._wake.wait(1.0)
+                deadline = time.monotonic()+1.0
+                while time.monotonic() < deadline and not self._wake.wait(0.1) and self.store.wake_stamp() == seen:
+                    pass
                 self._wake.clear()
             for future in futures:
                 future.cancel()
@@ -418,9 +422,10 @@ class AgentForge:
                 'fallback_reason': task['fallback_reason'], 'error_category': task['error_category'],
                 'attempts': task['attempts']}
 
-    def _supervise(self, task_id, attempt_id, generation, process, model, usage, total):
+    def _supervise(self, task_id, attempt_id, generation, process, model, usage, total, adapter=None):
         """Watch one worker process; returns (verdict, exit code, output tail, rate-limit line, classifier signal)."""
         policy = self.policy
+        adapter = adapter or OpenCodeAdapter()
         lines: queue.Queue = queue.Queue()
 
         def pump():
@@ -452,28 +457,22 @@ class AgentForge:
                 elif raw.strip():
                     safe_line = redact(raw.rstrip())
                     tail.append(safe_line)
-                    try:
-                        event = json.loads(safe_line)
-                    except ValueError:
-                        event = None
-                    category = event.get('type') if isinstance(event,dict) and isinstance(event.get('type'),str) else None
-                    if not isinstance(event,dict):
+                    event = adapter.events(safe_line)
+                    category = event.type if event else None
+                    if event is None:
                         signal.append(('raw',safe_line))
                     elif category in ('error','retry'):
-                        signal.append((category,json.dumps({k:v for k,v in event.items() if k!='part'},ensure_ascii=False)))
-                    if category=='retry' and RATE_LIMIT.search(safe_line.lower()):
+                        signal.append((category,_without_part(safe_line)))
+                    if category=='retry' and (event.status==429 or RATE_LIMIT.search(safe_line.lower())):
                         verdict, rate_line = 'rate', safe_line
                     if category=='error':
-                        error = event.get('error') or {}
-                        data = error.get('data') if isinstance(error,dict) else None
-                        status = data.get('statusCode') if isinstance(data,dict) else None
-                        trace('worker.provider_error',task_id=task_id,status=status if type(status) is int else None)
-                    if category=='step_finish':
-                        step = (event.get('part') or {}).get('id')
+                        trace('worker.provider_error',task_id=task_id,status=event.status)
+                    if event and event.usage is not None:
+                        step = _step_id(safe_line)
                         if not step or step not in seen_usage:
                             if step:
                                 seen_usage.add(step)
-                            delta = {key:value for key,value in parse_usage_events([safe_line],include_cache=True).items() if value is not None}
+                            delta = {key:value for key,value in event.usage.items() if value is not None}
                             for metric,value in delta.items():
                                 usage[metric] = (usage.get(metric) or 0)+value
                                 total[metric] = (total.get(metric) or 0)+value
@@ -481,7 +480,7 @@ class AgentForge:
                                 self.store.record_usage(total,task_id=task_id,provider=model.split('/')[0],model=model)
                     level = {'error':'ERROR','warning':'WARNING'}.get(category,'INFO')
                     self.store.log(task_id,level,safe_line)
-                    if category and category not in ('retry','error'):
+                    if category and category not in ('retry','error','heartbeat'):  # empty heartbeats are not progress
                         progressed, last = True, now
                         if now-beat > 5:
                             beat = now
@@ -513,18 +512,19 @@ class AgentForge:
                 self._processes.pop(task_id,None)
         return verdict, code, list(tail), rate_line, list(signal)
 
-    def _failure(self, task, verdict, code, tail, rate_line, worktree, base=None, signal=()) -> Failure | None:
+    def _failure(self, task, verdict, code, tail, rate_line, worktree, base=None, signal=(), adapter=None) -> Failure | None:
+        adapter = adapter or OpenCodeAdapter()
         if self._stop.is_set() or self._cancel_requested(task['id']):
             return Failure(Category.CANCELLED,None,'')
         if problem := worktree_problem(worktree):  # first: git itself may follow a junction out of the tree
             return Failure(Category.INVALID_RESULT,None,'Scope violation: '+problem)
 
         def classify(exit_code, lines, **kw):
-            failure = classify_failure(exit_code,'\n'.join(lines),**kw)
+            failure = classify_failure(exit_code,adapter.normalize_error('\n'.join(lines)),**kw)
             return failure if failure.detail else replace(failure,detail='\n'.join(tail)[-300:])
 
         if verdict == 'rate':
-            return classify_failure(1,rate_line)
+            return classify_failure(1,adapter.normalize_error(rate_line))
         lines = [text for _, text in signal]
         if verdict in ('startup','idle','exec'):
             return classify(1,lines,timeout_kind=verdict)
@@ -664,7 +664,7 @@ class AgentForge:
             with self._process_lock:
                 if not self._stop.is_set():
                     try:
-                        process = adapter.start(LaunchSpec(command,worktree,env))
+                        process = adapter.start(LaunchSpec(command,worktree,env,limits_from(self.settings.worker_limits)))
                         self._processes[task_id] = process
                     except OSError as exc:
                         spawn_error = str(exc)
@@ -672,11 +672,15 @@ class AgentForge:
                 verdict, code, tail, rate_line, signal = ('spawn' if spawn_error else 'cancel'), None, [spawn_error or ''], None, []
             else:
                 store.update_task(task_id,generation=generation,worker_pid=process.pid)
-                verdict, code, tail, rate_line, signal = self._supervise(task_id,attempt_id,generation,process,model,usage,total)
+                tree = getattr(process,'agentforge_tree',None)
+                if tree is not None and (tree.applied or tree.limit_errors):
+                    store.log(task_id,'INFO','Resource limits applied: '+(json.dumps(tree.applied) if tree.applied else 'none')
+                              +('; not in force: '+json.dumps(tree.limit_errors) if tree.limit_errors else ''))
+                verdict, code, tail, rate_line, signal = self._supervise(task_id,attempt_id,generation,process,model,usage,total,adapter)
             if verdict == 'stale':
                 return
             failure = (Failure(Category.CONFIG_FATAL,None,tail[0]) if verdict == 'spawn'
-                       else self._failure(task,verdict,code,tail,rate_line,worktree,base,signal))
+                       else self._failure(task,verdict,code,tail,rate_line,worktree,base,signal,adapter))
             store.record_usage(total,task_id=task_id,provider=model.split('/')[0],model=model,final=True)
             detail = redact(failure.detail) if failure else None
             if failure is None:
@@ -740,6 +744,21 @@ class AgentForge:
                     self._processes.pop(task_id,None)
         store.update_task(task_id,generation=generation,status="completed",error=None)
         store.log(task_id,"INFO","Worker and requested validation completed; changes remain in its local worktree for Codex review")
+
+
+def _without_part(line: str) -> str:
+    try:
+        data = json.loads(line)
+    except ValueError:
+        return line
+    return json.dumps({k:v for k,v in data.items() if k!='part'},ensure_ascii=False) if isinstance(data,dict) else line
+
+
+def _step_id(line: str):
+    try:
+        return (json.loads(line).get('part') or {}).get('id')
+    except (ValueError, AttributeError):
+        return None
 
 
 def _category(value: str | None) -> Category | None:

@@ -53,6 +53,13 @@ def recommend_route(prompt: str, *, independent: bool = False, complexity: str |
     return {"route":"worker","reason":f"Observed quality supports delegation ({accepted_rate:.0%} acceptance across {samples} reviews)."}
 
 
+def route_evidence(best: dict) -> dict:
+    """accepted_rate/samples kwargs for recommend_route: the segment's own counts when it has enough, else the global ones."""
+    if best.get("source")=="segment" and best.get("segment_rate") is not None:
+        return {"accepted_rate":best["segment_rate"],"samples":best["segment_samples"]}
+    return {"accepted_rate":best["accepted_rate"],"samples":best["reviewed"]}
+
+
 ROUTE_KEYS = ("independent","complexity","risk","task_kind","deterministic","files","needs_tools","context_tokens")
 
 
@@ -118,7 +125,7 @@ def rank_models(models: list[dict | Model], stats: dict[str,dict], *, free_only:
         else:base=_wilson(3,4)[0]
         low,high=_wilson(accepted+ok+3,reviewed+attempts+4)
         source="global-prior" if reviewed+attempts else "trial"
-        seg_n=0
+        seg_n=0;seg_ok=0
         if segment_stats is not None:
             seg_ok,seg_n=_samples(segment_stats.get(row["id"],{}))
             if seg_n:
@@ -139,7 +146,7 @@ def rank_models(models: list[dict | Model], stats: dict[str,dict], *, free_only:
                     "efficiency_score":score,"score":score,"uncertainty":high-low,"attempts":attempts,
                     "failure_rate":float(s.get("failure_rate",0.0)),"trial":reviewed<TRIAL_SAMPLES,
                     "cooling":bool(cooldowns is not None and cooldowns.is_open(f"model:{row['id']}")),
-                    "segment":segment,"segment_samples":seg_n,"source":source,"excluded":excluded})
+                    "segment":segment,"segment_samples":seg_n,"segment_rate":seg_ok/seg_n if seg_n else None,"source":source,"excluded":excluded})
         if kind is not None:row["kind_tasks"]=int(s.get("tasks_by_kind",{}).get(kind,0))
     if not include_excluded:rows=[row for row in rows if not row["excluded"]]
     return sorted(rows,key=lambda row:(bool(row["excluded"]),row["cooling"],-row["score"],row["id"]))

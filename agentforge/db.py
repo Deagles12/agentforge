@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import time
 import uuid
@@ -38,6 +39,7 @@ class Store:
     def __init__(self, path: Path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.wake_file = self.path.with_name('wake')  # touched by every enqueue so another process's scheduler notices within ~0.1 s
         with self.connect() as db:
             db.executescript("""
                 PRAGMA journal_mode=WAL;
@@ -549,6 +551,20 @@ class Store:
         finally:
             db.close()
 
+    def wake_stamp(self) -> int:
+        try:
+            return self.wake_file.stat().st_mtime_ns
+        except OSError:
+            return 0
+
+    def _touch_wake(self) -> None:
+        try:
+            with open(self.wake_file, 'ab'):
+                pass
+            os.utime(self.wake_file)
+        except OSError:
+            pass
+
     def add_task(self, title: str, prompt: str, depends_on: list[str] | None = None,
                  context: str = "", files: list[str] | None = None, tests: list[str] | None = None,
                  run_id: str | None = None, idempotency_key: str | None = None, task_kind: str = 'code_change') -> str:
@@ -574,13 +590,16 @@ class Store:
             db.executemany('INSERT INTO dependencies(task_id,depends_on) VALUES(?,?)',
                            [(task_id,parent) for parent in set(depends_on or [])])
             db.execute('INSERT INTO logs(task_id,at,level,message) VALUES(?,?,?,?)',(task_id,now,'INFO','Task queued'))
+        self._touch_wake()
         return task_id
 
     def add_dependency(self, task_id: str, depends_on: str) -> None:
         with self.connect() as db:
-            ids = {r[0] for r in db.execute("SELECT id FROM tasks")}
-            if task_id not in ids or depends_on not in ids or task_id == depends_on:
+            runs = {r[0]: r[1] for r in db.execute("SELECT id,run_id FROM tasks")}
+            if task_id not in runs or depends_on not in runs or task_id == depends_on:
                 raise ValueError("Dependency must reference two distinct existing tasks")
+            if runs[task_id] != runs[depends_on]:
+                raise ValueError('cross-session dependency not allowed')
             graph = {}
             for child, parent in db.execute("SELECT task_id,depends_on FROM dependencies"):
                 graph.setdefault(child, set()).add(parent)

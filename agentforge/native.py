@@ -21,7 +21,7 @@ from .policy import delegation_denied, load_global
 from .projects import register
 from .providers import discover_models
 from .model_catalog import fetch_openrouter_catalog, verify_models
-from .routing import rank_models, recommend_route, route_args
+from .routing import rank_models, recommend_route, route_args, route_evidence
 
 
 def _eligible(row):
@@ -264,7 +264,7 @@ class NativeGateway:
             if not ranked:
                 return {'route':'codex','reason':'No verified free tool-capable OpenRouter models discovered.',**extra}
             best = ranked[0]
-            candidate = recommend_route(args['prompt'],accepted_rate=best['accepted_rate'],samples=best['reviewed'],**route_args(args))
+            candidate = recommend_route(args['prompt'],**route_evidence(best),**route_args(args))
             return {**candidate,'mode':mode,'model':best['id'],'verified':best['verified'],**extra}
         if name == 'agentforge_models':
             models,error = discover_models()

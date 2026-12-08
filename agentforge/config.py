@@ -15,20 +15,25 @@ from .recovery import RecoveryPolicy
 log = logging.getLogger(__name__)
 SECRET_PATTERN=re.compile(r"(?is)(?:-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:api[_-]?key|access[_-]?token|client[_-]?secret|password)\s*[:=]\s*[^\s,;]{8,}|\bBearer\s+[A-Za-z0-9._~+/-]{16,}|\b(?:sk-[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,})\b)")
 SCHEMA_VERSION = 2
-DEFAULT_LIMITS = {'max_iterations':12,'max_tool_calls':30,'max_context_tokens':24000,'max_output_tokens':4000,'wall_seconds':None}
+DEFAULT_LIMITS = {'max_iterations':12,'max_tool_calls':30,'max_context_tokens':24000,'max_output_tokens':4000,'wall_seconds':None,
+                  'memory_mb':None,'job_memory_mb':None,'cpu_percent':None}  # the last four are optional; resources.limits_from turns the OS ones into launch kwargs
+
+OPTIONAL_LIMITS = ('wall_seconds','memory_mb','job_memory_mb','cpu_percent')
 
 
 def worker_limits(value: dict | None) -> dict:
-    """Defaults merged with overrides; every value must be a positive number (wall_seconds may be None)."""
+    """Defaults merged with overrides; every value must be a positive number (the optional ones may be None)."""
     extra = set(value or {}) - set(DEFAULT_LIMITS)
     if extra:
         raise ValueError(f"unknown worker_limits: {sorted(extra)}")
     limits = {**DEFAULT_LIMITS, **(value or {})}
     for key, item in limits.items():
-        if item is None and key == 'wall_seconds':
+        if item is None and key in OPTIONAL_LIMITS:
             continue
         if isinstance(item, bool) or not isinstance(item, (int, float)) or item <= 0:
             raise ValueError(f"worker_limits.{key} must be a positive number")
+        if key == 'cpu_percent' and item is not None and item > 100:
+            raise ValueError("worker_limits.cpu_percent must be at most 100")
     return limits
 
 

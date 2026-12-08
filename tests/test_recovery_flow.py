@@ -92,6 +92,9 @@ class FlowBase(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.repo = Path(tmp.name) / 'repo'
+        env = patch.dict(os.environ, {'AGENTFORGE_REGISTRY': str(Path(tmp.name) / 'registry' / 'projects.json')})  # cooldowns persist next to it
+        env.start()
+        self.addCleanup(env.stop)
         self.state = Path(tmp.name) / 'state'
         self.repo.mkdir()
         self.state.mkdir()
