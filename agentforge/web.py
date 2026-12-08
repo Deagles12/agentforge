@@ -30,6 +30,7 @@ from .projects import known, recover_all, scheduler_lease
 from .recovery import RecoveryPolicy
 from .adapters import _REGISTRY as HARNESSES
 from .config import Settings, worker_limits
+from .isolation import ISOLATION_MODES
 from .db import Store
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -52,6 +53,44 @@ STREAM_SECONDS, HEARTBEAT_SECONDS, STORE_CACHE, PRUNE_SECONDS = 25, 15, 16, 3600
 
 class UnknownProject(ValueError):
     pass
+
+
+class BadQuery(ValueError):
+    pass
+
+
+ATTEMPT = re.compile(r'[0-9]{1,6}|[0-9a-f]{32}')
+
+
+def attempt_rows(store, attempt=None, task_id=None, run_id=None, limit=500):
+    """Attempts matching an attempt number or 32-hex id, optionally within one task/run (no db.py query needed)."""
+    clauses, args = [], []
+    if attempt:
+        clauses.append('id=?' if len(attempt) == 32 else 'number=?')
+        args.append(attempt if len(attempt) == 32 else int(attempt))
+    if task_id:
+        clauses.append('task_id=?')
+        args.append(task_id)
+    if run_id:
+        clauses.append('task_id IN (SELECT id FROM tasks WHERE run_id=?)')
+        args.append(run_id)
+    where = ' WHERE ' + ' AND '.join(clauses) if clauses else ''
+    with store.connect() as db:
+        return [dict(row) for row in db.execute(
+            f'SELECT task_id,number,model,started_at,ended_at,usage FROM attempts{where} ORDER BY started_at DESC LIMIT ?',
+            (*args, limit))]
+
+
+def attempt_usage(rows):
+    groups = {}
+    for row in rows:
+        group = groups.setdefault(row['model'], {'model': row['model'], 'tasks': set(), 'attempts': 0})
+        group['tasks'].add(row['task_id'])
+        group['attempts'] += 1
+        for key, value in (json.loads(row['usage']) if row['usage'] else {}).items():
+            if key in ('input_tokens', 'output_tokens', 'cached_input_tokens', 'cost_usd') and isinstance(value, (int, float)):
+                group[key] = (group.get(key) or 0) + value
+    return sorted(({**g, 'tasks': len(g['tasks'])} for g in groups.values()), key=lambda g: -g['tasks'])
 
 
 @dataclass
@@ -100,6 +139,7 @@ class Dashboard:
                 'worker_roles':settings.worker_roles if settings else (),
                 'openrouter_consent':settings.openrouter_consent is True if settings else False,
                 'access_mode':settings.access_mode if settings else 'workspace',
+                'worker_isolation':settings.worker_isolation if settings else 'best_effort',
                 'native_mode':settings.native_mode if settings else 'auto',
                 'access_directories':settings.access_directories if settings else (),
                 "git_installed":bool(shutil.which('git')),
@@ -243,6 +283,10 @@ class Dashboard:
             elif not isinstance(directories,(list,tuple)) or len(directories)>32 or any(not isinstance(path,str) for path in directories):
                 raise ValueError('Некоректний список каталогів.')
             extra = {}
+            if 'worker_isolation' in data:
+                if data['worker_isolation'] not in ISOLATION_MODES:
+                    raise ValueError('Невідомий режим ізоляції.')
+                extra['worker_isolation'] = data['worker_isolation']
             if 'worker_harnesses' in data:
                 harnesses = data['worker_harnesses']
                 if not isinstance(harnesses,list) or len(harnesses) > 5 or any(h not in HARNESSES for h in harnesses):
@@ -612,7 +656,13 @@ def handler(dashboard: Dashboard):
                     limit = min(200,max(1,int(value('limit',50))))
                     offset = max(0,int(value('offset',0)))
                     run_id = value('run') or value('run_id')
-                    task_id, model = value('task_id') or value('task'), value('model')
+                    task_id, model, attempt = value('task_id') or value('task'), value('model'), value('attempt')
+                    if len(model or '') > 160 or len(task_id or '') > 64:
+                        raise BadQuery('Invalid filter')
+                    if attempt is not None and not ATTEMPT.fullmatch(attempt):
+                        raise BadQuery('Invalid attempt')
+                    if value('coordinator','') not in ('','codex','claude','openrouter'):
+                        raise BadQuery('Invalid coordinator')
                     if not store:
                         self.json(503,{'error':'Workspace unavailable'})
                     elif url.path == '/api/stream':
@@ -620,8 +670,19 @@ def handler(dashboard: Dashboard):
                         self.stream(store,cursor)
                     elif url.path == '/api/events':
                         after, before = value('after'),value('before')
-                        self.json(200,store.events(after=int(after) if after else None,before=int(before) if before else None,
-                                                   run_id=run_id,task_id=task_id,model=model,limit=limit,errors=value('errors')=='1'))
+                        query = dict(after=int(after) if after else None,before=int(before) if before else None,
+                                     run_id=run_id,model=model,limit=limit,errors=value('errors')=='1')
+                        if not attempt:
+                            self.json(200,store.events(task_id=task_id,**query))
+                            return
+                        # An attempt owns the events of its task inside its [started_at, ended_at] window.
+                        found = []
+                        rows = attempt_rows(store,attempt,task_id,run_id)[:50]
+                        for tid in dict.fromkeys(row['task_id'] for row in rows):
+                            windows = [(row['started_at'],row['ended_at'] or float('inf')) for row in rows if row['task_id']==tid]
+                            found += [e for e in store.events(task_id=tid,**query) if any(a<=e['at']<=b for a,b in windows)]
+                        found.sort(key=lambda e:e['id'])
+                        self.json(200,found[:limit] if query['after'] is not None else found[-limit:])
                     elif url.path == '/api/history':
                         self.json(200,store.history(limit,offset,query=value('q',''),state=value('state',''),
                             coordinator=value('coordinator',''),since=float(value('since')) if value('since') else None,
@@ -633,9 +694,13 @@ def handler(dashboard: Dashboard):
                     elif url.path == '/api/runs':
                         self.json(200,store.runs(limit,offset))
                     elif url.path == '/api/tasks':
-                        rows = store.tasks(limit,offset,value('session') or run_id,value('q',''),value('state',''),
-                                           value('sort')=='old',model=model,executions=value('executions')=='1',
+                        # shortcut: attempt filtering scans the newest 500 matching tasks, then pages; add a db.py filter if that is too few.
+                        rows = store.tasks(500 if attempt else limit,0 if attempt else offset,value('session') or run_id,value('q',''),
+                                           value('state',''),value('sort')=='old',model=model,executions=value('executions')=='1',
                                            id_query=value('task',''))
+                        if attempt:
+                            ids = {row['task_id'] for row in attempt_rows(store,attempt,limit=5000)}
+                            rows = [row for row in rows if row['id'] in ids][offset:offset+limit]
                         self.json(200,store.annotate(rows,dashboard.max_attempts(ctx)))
                     elif url.path == '/api/task':
                         self.json(200,dashboard.task_detail(value('id'),project))
@@ -654,6 +719,8 @@ def handler(dashboard: Dashboard):
                         data['usage_series'] = store.usage_series(run_id,since,empty)
                         data['project'] = str(ctx.root)
                         self.json(200,data)
+                    elif url.path == '/api/usage' and (task_id or attempt):
+                        self.json(200,attempt_usage(attempt_rows(store,attempt,task_id,run_id,5000)))
                     else:
                         self.json(200,store.analytics(run_id))
                 elif url.path in STATIC:
@@ -663,6 +730,8 @@ def handler(dashboard: Dashboard):
                     self.json(404, {"error": "Not found."})
             except UnknownProject:
                 self.json(400, {'error': 'Unknown project'})
+            except BadQuery as exc:
+                self.json(400, {'error': str(exc)})
             except (OSError, ValueError, RuntimeError, sqlite3.Error, subprocess.SubprocessError):
                 self.json(500, {"error": "Could not read AgentForge state."})
 

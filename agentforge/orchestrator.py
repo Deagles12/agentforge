@@ -23,6 +23,7 @@ from .credentials import read_key, redact
 from .providers import choose_model, discover_models, resolve_opencode
 from .isolation import blocker, git_run, is_link, isolation_report, unsafe_git_config, workspace_problem, worktree_problem
 from .adapters import LaunchSpec, OpenCodeAdapter, get_adapter
+from .cleanup import find_orphans, remove_orphans
 from .context import ContextBuilder
 try:
     from .providers import cached_isolation_flags, invalidate_catalog
@@ -132,6 +133,11 @@ class AgentForge:
         self.policy = RecoveryPolicy.from_dict(self.settings.recovery)
         self.cooldowns = CooldownRegistry(default_seconds=self.policy.cooldown_seconds)
         self.delegation_check: Callable[[], str | None] | None = None
+
+    def cleanup_worktrees(self, dry_run: bool = True) -> dict:
+        """Report (and with dry_run=False remove) worktrees/branches of finished, clean, reviewed tasks."""
+        found = find_orphans(self.workspace, self.store.tasks(limit=-1), retention_days=self.settings.worktree_retention_days)
+        return {**found, 'dry_run': dry_run, 'results': remove_orphans(self.workspace, found['remove'], dry_run=dry_run)}
 
     def _create_worktree(self, name: str, worktree: Path, base: str) -> None:
         # Lexical containment on the already-resolved workspace: resolving a path that is

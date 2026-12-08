@@ -226,10 +226,12 @@ class NativeGateway:
         return getattr(self.dashboard.agent,'settings',None) or load_global()
 
     @staticmethod
-    def _ranked(agent, models, kind=None):
-        ranked = rank_models([model for model in models if model.provider=='openrouter'],agent.store.model_stats(),
-                             kind=kind,cooldowns=agent.cooldowns)
-        verified = verify_models([row['id'] for row in ranked],fetch_openrouter_catalog())
+    def _ranked(agent, models, kind=None, stack=None, needs_tools=None, min_context=None, complexity=None):
+        models = [model for model in models if model.provider=='openrouter']
+        verified = verify_models([model.id for model in models],fetch_openrouter_catalog())
+        ranked = rank_models(models,agent.store.model_stats(),kind=kind,cooldowns=agent.cooldowns,stack=stack,
+                             segment_stats=agent.store.model_stats(kind,stack) if kind or stack else None,
+                             capabilities=verified,needs_tools=needs_tools,min_context=min_context,complexity=complexity)
         for row in ranked:
             row['verified'] = verified[row['id']]
         return ranked
@@ -257,7 +259,8 @@ class NativeGateway:
                             'reason':'All free OpenRouter models are cooling down after rate limits; use local subagents.'}
             if route['route']!='trial':
                 return {**route,**extra}
-            ranked = [row for row in self._ranked(agent,models,args.get('task_kind')) if _eligible(row)]
+            ranked = [row for row in self._ranked(agent,models,args.get('task_kind'),args.get('stack'),args.get('needs_tools'),
+                                                  args.get('min_context'),args.get('complexity')) if _eligible(row)]
             if not ranked:
                 return {'route':'codex','reason':'No verified free tool-capable OpenRouter models discovered.',**extra}
             best = ranked[0]
@@ -265,7 +268,8 @@ class NativeGateway:
             return {**candidate,'mode':mode,'model':best['id'],'verified':best['verified'],**extra}
         if name == 'agentforge_models':
             models,error = discover_models()
-            return {'models':self._ranked(agent,models,args.get('task_kind')),'error':error}
+            return {'models':self._ranked(agent,models,args.get('task_kind'),args.get('stack'),args.get('needs_tools'),
+                                          args.get('min_context'),args.get('complexity')),'error':error}
         if name in ('agentforge_enqueue','agentforge_start') and denied:
             raise ValueError(denied)
         if name == 'agentforge_enqueue':

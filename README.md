@@ -12,7 +12,7 @@ AgentForge is designed to keep planning, review, and integration in the main cod
 - Interactive OpenRouter coordinator through OpenCode, restricted to a selected free model with tool support.
 - Configurable swarm of up to five parallel workers, with automatic or manual model selection, roles, and fallback models.
 - Free OpenRouter worker catalog and saved swarm configurations.
-- Project-scoped task queues with a shared scheduler, integration-gated dependencies, automatic worker recovery and isolated Git worktrees (not a security sandbox).
+- Project-scoped task queues with a shared scheduler, integration-gated dependencies, automatic worker recovery and isolated Git worktrees (not an OS sandbox, see Known limitations).
 - Coordinator-controlled validation, review, and integration of worker changes.
 - Local dashboard with system health, active sessions, agent inspection, task history, logs, and usage charts.
 - Persistent SQLite state and live updates through Server-Sent Events (SSE).
@@ -187,7 +187,7 @@ python -m agentforge.cli project-consent D:\git\my-project revoke
 
 - Delegation is allowed only when the global setting `openrouter_consent` is on, the mode is not Direct, and `<project>/.agentforge/settings.json` contains `"openrouter_consent": true`. A missing file or key means denied.
 - One policy (`agentforge/policy.py`) is used by the native gateway, the standalone MCP server and `agentforge.cli enqueue`. The scheduler re-checks it before every attempt, so revoking consent stops new calls and retries immediately.
-- Git worktrees are **not** a security sandbox: a worker process can still reach files outside its worktree with your user rights, and validation tests run on the host. Only delegate projects you are willing to expose to the worker model.
+- AgentForge does not sandbox workers; it verifies worktrees contain no outbound links and runs git without hooks and user config. A worker process can still read and write anything your user account can, and validation runs worker-supplied tests on the host. Only delegate projects you are willing to expose to the worker model. See Known limitations.
 
 ## Worker recovery
 
@@ -213,6 +213,9 @@ Other worker-related settings keys (validated on save):
 | `openai_base_url` | Base URL for `openai-compatible`; empty means the adapter's own default. |
 | `worker_limits` | Limits for direct harnesses: `max_iterations` 12, `max_tool_calls` 30, `max_context_tokens` 24000, `max_output_tokens` 4000, `wall_seconds` (none). Values must be positive; unknown keys are rejected. |
 | `dependency_ready` | `integrated` (default) or `completed`: when a `code_change` dependency counts as ready. |
+| `worker_isolation` | `best_effort` (default) or `strict`. `strict` refuses OpenCode workers and all test execution (blocker `isolation_unavailable`). Not an OS sandbox. |
+| `worktree_retention_days` | 14: age after which a failed, unreviewed task's clean worktree may be cleaned up. |
+| `schema_version` | 2. Older files are migrated on load (v1 only adds optional fields); a newer version is refused. Unknown keys are reported, not persisted. |
 
 Task statuses: `queued`, `starting`, `running`, `testing`, `retry_wait` (next attempt scheduled, see `next_retry_at`), `completed`, `validation_failed`, `recovery_exhausted`, `failed`, `cancelled`, `blocked`.
 
@@ -224,17 +227,24 @@ Task statuses: `queued`, `starting`, `running`, `testing`, `retry_wait` (next at
 ## AgentForge 2.0 overview (stages A-E)
 
 - **A. Recovery and consent:** watchdog timeouts, attempts, cooldowns/circuit breaker, coordinator handoff, task ownership, explicit per-project consent.
-- **B. Scheduler:** one shared scheduler per project for all native sessions (session-scoped pause/stop, round-robin claiming), same-id retry, dependencies ready only after integration, validation adapters (unittest modules, `pytest:<path>`, `npm:<script>`; a missing runner is `skipped`), acceptance/scope checks (scope violations warn), verified integration, and startup recovery of every project in the registry (it never launches workers).
-- **C. Routing and harnesses:** fair model ranking over all attempts (Wilson/Beta scores, bounded token/latency penalties), TTL caches for the model catalog and capability probes, `WorkerAdapter` harnesses (OpenCode default; experimental `openrouter-direct` and `openai-compatible` child processes with hard scope/iteration limits; unsupported limits are stated, not claimed), and a `ContextBuilder` that builds the worker prompt.
-- **D. Dashboard:** `/api/projects` and a `project=` parameter on reads and actions, recovery states in the task views, same-id retry and cancel, SSE with `Last-Event-ID`/`after` cursor resume, hourly retention prune (events, logs and usage samples by count and age; unfinished or unreviewed tasks are kept), settings passthrough for the keys above.
+- **B. Scheduler:** one shared scheduler per project for all native sessions (session-scoped pause/stop, round-robin claiming), same-id retry, dependencies ready only after integration, validation adapters (unittest modules, `pytest:<path>`, `npm:<script>`; a missing runner is `skipped`), acceptance/scope checks (scope violations warn), verified integration, and startup recovery of every project in the registry (it never launches workers; a project whose scheduler lock is held by a live owner is skipped).
+- **C. Routing and harnesses:** fair model ranking over all attempts (Wilson/Beta scores, bounded token/latency penalties), segmented by task kind and stack with a shrink to the global rate; `needs_tools`/`min_context` exclude models known to lack them, TTL caches for the model catalog and capability probes, `WorkerAdapter` harnesses (OpenCode default; experimental `openrouter-direct` and `openai-compatible` child processes with hard scope/iteration limits; unsupported limits are stated, not claimed), and a `ContextBuilder` that builds the worker prompt.
+- **D. Dashboard:** `/api/projects` and a `project=` parameter on reads and actions, recovery states in the task views, same-id retry and cancel, SSE with `Last-Event-ID`/`after` cursor resume, hourly retention prune (events, logs and usage samples by count and age; unfinished or unreviewed tasks are kept), settings passthrough for the keys above. The top panel has a mode selector; Agents has attempt/model filters; Settings shows `worker_isolation`.
 - **E. Benchmarks:** `agentforge/benchmark.py`, `scripts/benchmark.py`, `scripts/smoke_live.py`. Numbers and caveats are only in [benchmark status](docs/benchmark-status.md); this README makes no savings claim.
+
+## Worktree cleanup
+
+`AgentForge.cleanup_worktrees(dry_run=True)` (`agentforge/cleanup.py`) reports, and with `dry_run=False` removes, orphan worktrees and `agentforge/*` branches. There is no CLI command yet. Safety rules: only terminal tasks; completed tasks only once integrated; failed tasks only when reviewed or older than `worktree_retention_days`; cancelled tasks at once; worktrees with uncommitted or untracked changes, links, or no matching task are kept. Removal uses `git worktree remove` and `git branch -d`, never force.
 
 ## Known limitations / not done
 
-- **AF-02 real filesystem isolation is not implemented.** A git worktree is not a sandbox, and validation tests run on the host.
+- **AF-02 is partial.** AgentForge does not sandbox workers; it verifies worktrees contain no outbound links and runs git without hooks and user config. A worker process can still read and write anything the user account can. `strict` refuses OpenCode workers and test execution; use a separate account or VM for untrusted tasks. OpenCode keeps your real profile, and in `best_effort` validation runs worker-supplied tests on the host.
 - The cooldown registry is in memory: lost on service restart.
-- Orphan worktree and branch cleanup is not implemented; worktrees of failed attempts are kept on purpose.
-- W19 (dashboard) is tested only server-side plus a manual browser check; there is no automated browser test.
+- W19/W20 have automated server-side tests; the W19 browser check is still manual.
+- GET routes have no token; they rely on Host/Origin checks only.
+- OpenRouter launch is a manual command. Cross-process enqueue latency is up to 1 s, and cancel/SSE poll SQLite.
+- `add_dependency` has no cross-run check (not reachable from the public API).
+- Codex and Claude workers are not implemented. Adapter `events()`/`normalize_error` are not wired into the supervise loop.
 - The direct OpenRouter and OpenAI-compatible adapters are experimental.
 - Coordinator baseline and token/cost savings are not measured; RAM/CPU of the service are not measured.
 - The live smoke run is n=1 and hit free-tier rate limits.

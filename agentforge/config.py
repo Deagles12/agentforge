@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import subprocess
@@ -11,7 +12,9 @@ from pathlib import Path
 from .isolation import ACCESS_MODES, ISOLATION_MODES, git_env
 from .recovery import RecoveryPolicy
 
+log = logging.getLogger(__name__)
 SECRET_PATTERN=re.compile(r"(?is)(?:-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:api[_-]?key|access[_-]?token|client[_-]?secret|password)\s*[:=]\s*[^\s,;]{8,}|\bBearer\s+[A-Za-z0-9._~+/-]{16,}|\b(?:sk-[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,})\b)")
+SCHEMA_VERSION = 2
 DEFAULT_LIMITS = {'max_iterations':12,'max_tool_calls':30,'max_context_tokens':24000,'max_output_tokens':4000,'wall_seconds':None}
 
 
@@ -27,6 +30,19 @@ def worker_limits(value: dict | None) -> dict:
         if isinstance(item, bool) or not isinstance(item, (int, float)) or item <= 0:
             raise ValueError(f"worker_limits.{key} must be a positive number")
     return limits
+
+
+def migrate_settings(data: dict) -> dict:
+    """Upgrade a settings dict to SCHEMA_VERSION; refuses files written by a newer version rather than downgrade them."""
+    version = data.get('schema_version', 1)
+    if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+        raise ValueError(f"invalid settings schema_version: {version!r}")
+    if version > SCHEMA_VERSION:
+        raise ValueError(f"settings.json has schema_version {version}, newer than supported {SCHEMA_VERSION}; upgrade AgentForge")
+    data = dict(data)
+    if version < 2:  # v1 -> v2 only adds optional fields (worktree_retention_days)
+        data['schema_version'] = 2
+    return data
 
 
 @dataclass
@@ -55,8 +71,15 @@ class Settings:
     openai_base_url: str = ''
     worker_limits: dict | None = None
     worker_isolation: str = 'best_effort'
+    worktree_retention_days: int = 14
+    schema_version: int = SCHEMA_VERSION
 
     def __post_init__(self):
+        self.unknown_keys: tuple[str, ...] = ()  # set by load(); deliberately not a field, so never persisted
+        if self.schema_version != SCHEMA_VERSION:
+            raise ValueError(f"schema_version must be {SCHEMA_VERSION}")
+        if isinstance(self.worktree_retention_days, bool) or not isinstance(self.worktree_retention_days, int) or self.worktree_retention_days <= 0:
+            raise ValueError("worktree_retention_days must be a positive integer")
         if self.worker_isolation not in ISOLATION_MODES:
             raise ValueError(f"worker_isolation must be one of {ISOLATION_MODES}")
         if self.access_mode not in ACCESS_MODES:
@@ -75,11 +98,15 @@ class Settings:
         path = path or Path.home() / ".agentforge" / "settings.json"
         if not path.exists():
             return cls()
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = migrate_settings(json.loads(path.read_text(encoding="utf-8")))
         allowed = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
         if "preferred_providers" in allowed:
             allowed["preferred_providers"] = tuple(allowed["preferred_providers"])
-        return cls(**allowed)
+        settings = cls(**allowed)
+        settings.unknown_keys = tuple(sorted(set(data) - set(allowed)))
+        if settings.unknown_keys:
+            log.warning("ignoring unknown settings keys in %s: %s", path, ", ".join(settings.unknown_keys))
+        return settings
 
     def save(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)

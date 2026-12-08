@@ -10,11 +10,15 @@ Done, with tests:
 - **E.** `agentforge/benchmark.py`, `scripts/benchmark.py`, `scripts/smoke_live.py`. Results and caveats: [docs/benchmark-status.md](docs/benchmark-status.md).
 - Worktree setup uses one resolved workspace path with a lexical containment check and one retry (an intermittent "escaped selected workspace" fatal appeared once in a benchmark; not reproduced, hardened).
 
+- **AF-02 (partial).** `isolation.py`: verified path/git/env checks, `worker_isolation` best_effort|strict, `settings.json` `schema_version` 2 with migration. Orphan worktree cleanup (`cleanup.py`, `cleanup_worktrees(dry_run=True)`, `worktree_retention_days`). Recovery skips projects whose scheduler lock is held; ranking is segmented by kind/stack; wider secrets redaction; automated server-side tests for W19/W20; dashboard attempt/model and Agents filters, mode selector, `worker_isolation` in Settings.
+
 Known limitations / not done:
-- AF-02 real filesystem isolation: not implemented. Worktrees are not a sandbox; tests run on the host.
+- No OS sandbox: OpenCode keeps the real profile, and best_effort validation runs worker-supplied tests on the host. Use a separate account or VM for untrusted tasks.
 - Cooldown registry is in memory only.
-- Orphan worktree/branch cleanup is not implemented.
-- W19 is only server-side tested plus a manual browser check.
+- W19 browser check is manual.
+- GET routes have no token (Host/Origin only); OpenRouter launch is a manual command; cross-process enqueue latency up to 1 s and SQLite polling for cancel/SSE.
+- `add_dependency` lacks a cross-run check (not reachable from the public API).
+- Codex/Claude workers are not implemented; adapter `events()`/`normalize_error` are not wired into the supervise loop; no CLI command for worktree cleanup.
 - Direct OpenRouter and OpenAI-compatible adapters are experimental.
 - Coordinator baseline and savings are not measured; RAM/CPU are not measured.
 - Live smoke is n=1 and hit free-tier rate limits.

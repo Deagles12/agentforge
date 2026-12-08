@@ -150,7 +150,6 @@ function renderTopPanel() {
   const model = coordinator==='openrouter' ? openrouterModel : modelValue(coordinator);
   const text = (id,value) => { if ($(id).textContent!==value) $(id).textContent = value; };
   text('tp-coordinator',coordinatorName(coordinator)+(model?' · '+model:''));
-  text('tp-mode',{auto:'Auto',swarm:'Swarm',direct:'Direct'}[$('native-mode').value] || '—');
   text('tp-project',setup?.project || '—');
   text('tp-queue',status?.queue==='paused'?'на паузі':status?.queue ? 'працює' : '—');
   const slots = Array.from({length:5},(_,index)=>{
@@ -357,6 +356,7 @@ async function loadSetup(withDiagnostics = false) {
   $('claude-diagnostics').textContent = [setup.claude_version,
     setup.claude_authenticated?'Вхід підтверджено · '+setup.claude_auth_method:setup.claude_error || (setup.claude_installed?'Перевір вхід Claude':'CLI відсутній'),mcp].filter(Boolean).join(' · ');
   $('retries').value = setup.retries ?? '';
+  $('worker-isolation').value = setup.worker_isolation || 'best_effort';
   $('openrouter-consent').checked = setup.openrouter_consent === true;
   $('access-mode').value = setup.access_mode || 'workspace';
   $('access-paths').value = (setup.access_directories || []).join('\n');
@@ -712,7 +712,7 @@ $('save-settings').onclick = async () => {
   }
 };
 const saveAccess = saveConfiguration($('save-access'),()=>({
-  retries:$('retries').valueAsNumber,openrouter_consent:$('openrouter-consent').checked,
+  retries:$('retries').valueAsNumber,worker_isolation:$('worker-isolation').value,openrouter_consent:$('openrouter-consent').checked,
   access_mode:$('access-mode').value,
   access_directories:$('access-paths').value.split('\n').map(value=>value.trim()).filter(Boolean),
 }));
@@ -747,7 +747,9 @@ async function loadUsage() {
   select.replaceChildren(new Option('Усі воркери',''),...runs.map(run => new Option(date(run.started_at)+' · '+run.prompt.slice(0,75),run.id)));
   if (runs.some(run => run.id === chosen)) select.value = chosen;
   const filter = select.value ? '?run='+encodeURIComponent(select.value) : '';
-  const [models,coordinators] = await Promise.all([api('usage'+filter),api('coordinator-usage'+filter)]);
+  const narrow = new URLSearchParams({task:$('usage-task').value.trim(),attempt:$('usage-attempt').value.trim()});
+  for (const [key,value] of [...narrow]) if (!value) narrow.delete(key);
+  const [models,coordinators] = await Promise.all([api('usage'+(filter+(narrow.size?(filter?'&':'?')+narrow:''))),api('coordinator-usage'+filter)]);
   if (ticket!==usageTicket) return;
   const body = $('usage-body');
   const run = runs.find(candidate => candidate.id === select.value) || runs[0];
@@ -758,7 +760,7 @@ async function loadUsage() {
     ['Тривалість',run?.ended_at ? num(Math.round(run.ended_at-run.started_at))+' с' : '—'],
   ]),element('h2','Воркери · за моделлю'));
   if (!models.length) body.append(element('p','Даних про воркерів ще немає.'));
-  const pct = (value,total) => total ? Math.round(100*value/total)+'%' : '—';
+  const pct = (value,total) => total && value != null ? Math.round(100*value/total)+'%' : '—';
   if (coordinators.length) {
     const comparison = element('section',null,'coordinator-comparison');
     for (const row of coordinators) {
@@ -796,6 +798,7 @@ async function loadUsage() {
   }
 }
 $('usage-run').onchange = action(loadUsage);
+for (const id of ['usage-task','usage-attempt']) $(id).addEventListener('input',action(loadUsage));
 route('overview');
 setInterval(()=>{ if (!streamOnline) loadNativeSessions().catch(()=>{}); },4000);
 refresh();

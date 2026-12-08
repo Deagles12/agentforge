@@ -9,7 +9,8 @@
 - [x] Stage C. Fair ranking, caches, WorkerAdapter (opencode default; direct adapters experimental), ContextBuilder.
 - [x] Stage D. Dashboard projects, recovery states, retry/cancel, SSE resume, retention, settings.
 - [x] Stage E. Benchmark and smoke tooling (see `docs/benchmark-status.md`).
-- [ ] AF-02. Real filesystem isolation for workers and test execution (worktrees are not a sandbox).
-- [ ] Persistent cooldown registry; orphan worktree/branch cleanup.
-- [ ] Automated browser test for the dashboard (W19 is server-side plus manual only); remaining spec items.
+- [x] AF-02 partial. Verified path/git/env checks, `worker_isolation` best_effort|strict, orphan worktree cleanup (API only).
+- [ ] AF-02 remainder. OS-level sandbox for workers and test execution.
+- [ ] Persistent cooldown registry; CLI command for worktree cleanup.
+- [ ] Automated browser test for the dashboard (W19 browser check is manual; server-side tests are automated); remaining spec items.
 - [ ] Provider acceptance. Larger live runs on free models (smoke was n=1 and rate limited); coordinator baseline and RAM/CPU measurements.

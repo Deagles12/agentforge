@@ -28,7 +28,7 @@
   <section id="top-panel" class="panel" aria-label="Стан рою">
     <div class="row top-line">
       <span>Координатор: <strong id="tp-coordinator">—</strong></span>
-      <span>Режим: <strong id="tp-mode">—</strong></span>
+      <label>Режим: <select id="native-mode" aria-label="Режим"><option value="auto">Auto</option><option value="swarm">Swarm</option><option value="direct">Direct</option></select></label>
       <span>Проєкт: <strong id="tp-project">—</strong></span>
       <span>Черга: <strong id="tp-queue">—</strong></span>
       <button id="pause" disabled>Пауза черги</button>
@@ -75,8 +75,7 @@
     <label id="anthropic-consent" hidden><input id="anthropic-approved" type="checkbox"> <span id="anthropic-consent-text"></span></label>
     <p id="swarm-feedback" role="status" hidden></p>
     <details>
-      <summary>Режим і профілі</summary>
-      <label>Режим <select id="native-mode"><option value="auto">Auto</option><option value="swarm">Swarm</option><option value="direct">Direct</option></select></label>
+      <summary>Профілі</summary>
       <div class="row">
         <select id="swarm-profile" aria-label="Збережений профіль"><option value="">Оберіть профіль</option></select>
         <input id="profile-name" maxlength="60" aria-label="Назва нового профілю" placeholder="Назва профілю">
@@ -122,7 +121,7 @@
     <div id="session-summary"></div><ol id="session-timeline" aria-label="Етапи сесії"></ol>
   </section>
   <section id="agent-inspector" aria-label="Інспектор агентів" hidden>
-    <aside class="panel agent-catalog"><h2>Виконання агентів</h2><div id="agent-list" aria-label="Список агентів"></div><div class="row"><button id="agent-prev" type="button" hidden>Новіші</button><button id="agent-more" type="button" hidden>Старіші</button></div></aside>
+    <aside class="panel agent-catalog"><h2>Виконання агентів</h2><div class="row controls"><select id="agent-state" aria-label="Стан агентів"><option value="">Усі стани</option><option value="running">Працюють</option><option value="failed">Помилки</option><option value="retrying">Очікують повтор</option><option value="accepted">Прийняті</option><option value="exhausted">Recovery exhausted</option></select><input id="agent-model" aria-label="Модель агента" placeholder="Модель"></div><div id="agent-list" aria-label="Список агентів"></div><div class="row"><button id="agent-prev" type="button" hidden>Новіші</button><button id="agent-more" type="button" hidden>Старіші</button></div></aside>
     <section class="panel agent-detail"><div class="heading"><h2 id="agent-title">Вибери агента</h2><button id="agent-open-worktree" type="button" hidden>Відкрити worktree</button></div><div id="agent-fields"></div></section>
     <section class="panel agent-results"><h2>Статистика та результати</h2><div id="agent-stats"></div><h2>Історія моделі</h2><div id="agent-history"></div></section>
     <section class="panel agent-log"><div class="heading"><h2>Журнал агента</h2><button id="agent-older" type="button" hidden>Попередні події</button></div><ol id="agent-events" tabindex="0" aria-label="Події агента"></ol></section>
@@ -144,6 +143,8 @@
         <select id="source" aria-label="Тип подій"><option value="">Усі події</option><option value="codex">Codex</option><option value="claude">Claude Code</option><option value="worker">Воркери</option><option value="mcp">MCP</option><option value="system">Система</option><option value="validation">Перевірки</option><option value="review">Рев’ю</option><option value="error">Помилки</option><option value="warning">Попередження</option></select>
         <input id="event-task" aria-label="ID агента або завдання" placeholder="ID агента / завдання">
         <input id="event-session" aria-label="ID сесії" placeholder="ID сесії">
+        <input id="event-model" aria-label="Модель" placeholder="Модель">
+        <input id="event-attempt" aria-label="Спроба (номер або ID)" placeholder="Спроба" size="8">
         <input id="event-search" type="search" aria-label="Пошук у журналі" placeholder="Пошук у журналі">
       </div>
       <div class="row controls"><button id="older">Старіші події</button><button id="copy">Копіювати</button><button id="export">Експорт</button><label><input id="follow" type="checkbox" checked> Прокрутка</label></div>
@@ -157,6 +158,7 @@
         <select id="task-filter" aria-label="Стан завдань"><option value="">Усі</option><option value="queued">У черзі</option><option value="running">Працюють</option><option value="testing">Тестуються</option><option value="reviewing">Очікують рев’ю</option><option value="accepted">Прийняті</option><option value="failed">Помилки</option><option value="cancelled">Скасовані</option><option value="retrying">Очікують повтор</option><option value="exhausted">Recovery exhausted</option></select>
         <input id="task-session" aria-label="ID сесії" placeholder="ID сесії">
         <input id="task-model" aria-label="Модель" placeholder="Модель">
+        <input id="task-attempt" aria-label="Спроба (номер або ID)" placeholder="Спроба" size="8">
         <select id="task-sort" aria-label="Сортування"><option value="new">Новіші</option><option value="old">Старіші</option></select>
       </div>
       <div id="task-list"></div>
@@ -164,12 +166,12 @@
       <section id="inspector" hidden aria-label="Деталі завдання"></section>
     </section>
   </div>
-  <section id="usage" class="panel" hidden><div class="heading"><h1>Використання</h1><select id="usage-run" aria-label="Сесія для аналітики"></select></div><div id="usage-body"></div></section>
+  <section id="usage" class="panel" hidden><div class="heading"><h1>Використання</h1><div class="row"><input id="usage-task" aria-label="ID завдання" placeholder="ID завдання"><input id="usage-attempt" aria-label="Спроба (номер або ID)" placeholder="Спроба" size="8"><select id="usage-run" aria-label="Сесія для аналітики"></select></div></div><div id="usage-body"></div></section>
   <section id="history" class="panel" hidden>
     <div class="heading"><h1>Історія сесій</h1><button id="history-reload" type="button">Оновити</button></div>
     <div class="row history-filters">
       <input id="history-query" type="search" maxlength="200" aria-label="Пошук за промптом або моделлю" placeholder="Пошук за промптом або моделлю">
-      <select id="history-coordinator" aria-label="Координатор"><option value="">Усі координатори</option><option value="codex">Codex</option><option value="claude">Claude Code</option></select>
+      <select id="history-coordinator" aria-label="Координатор"><option value="">Усі координатори</option><option value="codex">Codex</option><option value="claude">Claude Code</option><option value="openrouter">OpenRouter</option></select>
       <select id="history-state" aria-label="Статус"><option value="">Усі статуси</option><option value="completed">Завершені</option><option value="failed">Помилки</option><option value="cancelled">Скасовані</option><option value="interrupted">Перервані</option><option value="running">Активні</option></select>
       <label>Дата <input id="history-date" type="date"></label>
     </div>
@@ -193,6 +195,8 @@
     <div class="row"><button id="open-workspace">Відкрити робочу папку</button><button id="diagnostics">Перевірити підключення</button></div>
     <dl id="health"></dl>
     <label>Повтори <input id="retries" type="number" min="0" max="2"></label>
+    <label>Ізоляція воркерів <select id="worker-isolation"><option value="best_effort">best_effort</option><option value="strict">strict</option></select></label>
+    <small>Це НЕ пісочниця ОС: лише перевірки шляхів, git і середовища. strict блокує кроки, яким потрібна пісочниця ОС (її немає).</small>
     <ul id="models"></ul>
     <div><button id="save-access" type="button">Зберегти налаштування</button></div>
   </section>

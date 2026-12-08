@@ -5,8 +5,8 @@ Format: `D## [tag] decision` (one line). Superseded: strike it through and point
 Tags: tech, sec, tool, open.
 
 ## Index
-- Tech: D01, D02, D03, D04, D05, D08, D09, D10, D11, D12, D13
-- Security: D06
+- Tech: D01, D02, D03, D04, D05, D08, D09, D10, D11, D12, D13, D14, D15, D16, D17, D18
+- Security: D06, D14, D18
 - Open: D07
 
 ## Decisions
@@ -22,6 +22,11 @@ Tags: tech, sec, tool, open.
 - D11 [tech] Model ranking uses Wilson/Beta scores over all attempts plus bounded token/latency penalties (never proportional to task count); structured routing params beat the English regex fallback; catalog and `run --help` are cached with TTL and single-flight.
 - D12 [tech] Worker harnesses go through `WorkerAdapter` (opencode default; `openrouter-direct` and `openai-compatible` are experimental child processes `agentforge.direct_worker` with hard scope/iteration limits). Unsupported limits are stated, never claimed.
 - D13 [tech] Worktree containment check is lexical (normcase/commonpath against a workspace key set once in `__init__`) and setup is retried once before CONFIG_FATAL; the rare 'escaped workspace' fatal was not reproduced.
+- D14 [sec] AF-02: worker checks are verified path/git/env checks, not an OS sandbox (`isolation.py`): links/junctions refused, git hooks/config off, env allowlist, scratch HOME for direct workers. `worker_isolation` best_effort|strict; strict refuses OpenCode workers and all validation (blocker `isolation_unavailable`). Report is only logged per attempt.
+- D15 [tech] Recovery (startup and `recover_project`) try-acquires the project `scheduler.lock` and skips a project whose owner is alive; no PID from the DB is ever used to kill or mark.
+- D16 [tech] Ranking is segmented by task kind and stack (stack derived from file extensions in `files_json`), shrunk to the global rate with a Beta prior (weight 4); `needs_tools`/`min_context` exclude models the catalog knows lack them, unknown capability is kept and flagged.
+- D17 [tech] Orphan worktree/branch cleanup (`cleanup.py`, `AgentForge.cleanup_worktrees`, dry-run default): only terminal tasks with clean worktrees; `git worktree remove` and `branch -d`, never force. `settings.json` has `schema_version` 2 with migration; unknown keys are reported, not persisted.
+- D18 [sec] `credentials.redact()` also masks `SECRET_PATTERN` (Bearer, password, gh tokens, PEM). Dashboard GET routes still rely on Host/Origin only, no token.
 
 ## Open questions
-- D07 [open] AF-02 real filesystem isolation for workers and test execution; cooldown registry is in-memory only (lost on restart).
+- D07 [open] No OS-level sandbox (D14 only verifies paths); OpenCode keeps its real profile; cooldown registry is in-memory only; coordinator baseline, RAM/CPU not measured; W19 browser check is manual.

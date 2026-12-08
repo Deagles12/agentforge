@@ -79,7 +79,7 @@ export async function loadTasks() {
   const query = new URLSearchParams({
     limit:pageSize + 1, offset, q:$('task-search').value.trim(),
     state:$('task-filter').value, sort:$('task-sort').value,
-    session:$('task-session').value.trim(), model:$('task-model').value.trim(),
+    session:$('task-session').value.trim(), model:$('task-model').value.trim(), attempt:$('task-attempt').value.trim(),
   });
   for (const [key, value] of [...query]) if (!value) query.delete(key);
   const tasks = await api('tasks?' + query);
@@ -208,6 +208,15 @@ export async function inspect(id) {
   if (operation) actions.append(operation);
   const state = element('p',null,'task-state');
   paintState(state,task);
+  const lines = (await api('logs?task='+encodeURIComponent(id)).catch(() => [])).filter(row => row.message.startsWith('Isolation'));
+  if (ticket !== inspectorVersion) return;
+  const isolation = lines.map((row, index) => {
+    let report = {};
+    try { report = JSON.parse(row.message.slice(row.message.indexOf('{'))); } catch {}
+    const number = task.attempts?.[task.attempts.length - lines.length + index]?.number;
+    return element('p',['Ізоляція' + (number ? ' · спроба ' + number : ''),report.mode,report.os_sandbox === false ? 'НЕ пісочниця ОС' : null,
+      report.enforced ? 'перевірено ' + report.enforced.length : null,report.not_enforced ? 'не гарантовано ' + report.not_enforced.length : null].filter(Boolean).join(' · '));
+  });
   panel.replaceChildren(element('h2',task.title),state,element('p',task.prompt),details([
     ['ID',task.id],['Сесія',task.run_id],['Повтор задачі',task.retry_of],['Модель',task.model],['Провайдер',task.model?.split('/')[0]],
     ['Стан',taskLabel(task)],['Початок',date(task.started_at)],['Тривалість',duration],
@@ -219,8 +228,8 @@ export async function inspect(id) {
     ['Кількість файлів',task.changed_count],
     ['Остання дія',task.last_event?.[0]?.message],
     ['Інтеграція',date(task.integrated_at)],['Залежності',(task.dependencies || []).join(', ') || '—'],['Помилка',task.error],
-  ]),...lifecycleSections(task),actions);
+  ]),...lifecycleSections(task),...isolation,actions);
 }
-for (const id of ['task-search','task-filter','task-sort','task-session','task-model']) $(id).addEventListener('input',action(async () => { offset=0; await loadTasks(); }));
+for (const id of ['task-search','task-filter','task-sort','task-session','task-model','task-attempt']) $(id).addEventListener('input',action(async () => { offset=0; await loadTasks(); }));
 $('prev').onclick = action(async () => { offset=Math.max(0,offset-pageSize); await loadTasks(); });
 $('next').onclick = action(async () => { offset+=pageSize; await loadTasks(); });

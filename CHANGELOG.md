@@ -25,6 +25,14 @@
 - E: benchmark runner and `scripts/smoke_live.py`; numbers in `docs/benchmark-status.md`.
 - Fix: worktree setup no longer re-resolves the not-yet-created path; containment is a lexical check against the workspace resolved once, and setup is retried once before `config_fatal`.
 
+## AgentForge 2.0 - hardening (AF-02 partial)
+
+- Worker isolation checks (`isolation.py`): links/junctions refused, git run without hooks and user config, env allowlist, scratch HOME for direct workers. `worker_isolation` `best_effort|strict`; `strict` refuses OpenCode workers and test execution. Not an OS sandbox.
+- `settings.json` `schema_version` 2 with migration; unknown keys are reported; new keys `worker_isolation`, `worktree_retention_days`.
+- Orphan worktree/branch cleanup: `AgentForge.cleanup_worktrees(dry_run=True)`; no CLI command yet.
+- Recovery skips projects whose scheduler lock is held; ranking segmented by task kind and stack; `credentials.redact` also masks Bearer, password, GitHub tokens and PEM blocks.
+- Dashboard: attempt/model filters, Agents filters, mode selector in the top panel, `worker_isolation` in Settings. W19/W20 have automated server-side tests.
+
 ## Unreleased
 
 - Added an authenticated loopback gateway for native Codex and Claude Code MCP clients, project-scoped session binding and worker result retrieval.

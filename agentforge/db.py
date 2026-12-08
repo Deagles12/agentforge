@@ -23,6 +23,17 @@ def recovery_view(task, attempt, max_attempts):
             'fallback_reason':task.get('fallback_reason'),'error_category':task.get('error_category')}
 
 
+STACK_BY_EXT = {"py":"py","js":"js","jsx":"js","mjs":"js","ts":"ts","tsx":"ts","cs":"cs","gd":"gd","md":"md"}
+
+
+def stack_of(files_json: str | None) -> str | None:
+    """Most common known language tag among a task's files (first seen wins ties); None when no file is recognised."""
+    try:files=json.loads(files_json or "[]")
+    except ValueError:return None
+    tags=[STACK_BY_EXT[f.rsplit(".",1)[-1].lower()] for f in files if isinstance(f,str) and "." in f and f.rsplit(".",1)[-1].lower() in STACK_BY_EXT]
+    return max(tags,key=tags.count) if tags else None
+
+
 class Store:
     def __init__(self, path: Path):
         self.path = Path(path)
@@ -848,9 +859,13 @@ class Store:
         with self.connect() as db:
             db.execute("UPDATE tasks SET validation_status=?,updated=? WHERE id=?",(status,time.time(),task_id))
 
-    def model_stats(self, kind: str | None = None) -> dict[str,dict]:
-        """Per-model quality: review outcomes plus attempt reliability, token cost per success and latency."""
+    def model_stats(self, kind: str | None = None, stack: str | None = None) -> dict[str,dict]:
+        """Per-model quality: review outcomes plus attempt reliability, token cost per success and latency.
+
+        kind/stack narrow every count to one segment; stack is derived from the task's file extensions.
+        """
         with self.connect() as db:
+            db.create_function('stack_of',1,stack_of,deterministic=True)
             stats: dict[str,dict] = {}
             def entry(model):
                 return stats.setdefault(model,{"reviewed":0,"accepted":0,"rework":0,"tokens":0,"attempts":0,"ok_attempts":0,
@@ -858,15 +873,15 @@ class Store:
             for r in db.execute("""
                 SELECT model,COUNT(*) reviewed,SUM(accepted) accepted,SUM(rework) rework,
                        SUM(COALESCE(input_tokens,0)+COALESCE(output_tokens,0)) tokens
-                FROM tasks WHERE reviewed=1 AND model IS NOT NULL AND (? IS NULL OR task_kind=?) GROUP BY model
-            """,(kind,kind)):
+                FROM tasks WHERE reviewed=1 AND model IS NOT NULL AND (? IS NULL OR task_kind=?) AND (? IS NULL OR stack_of(files_json)=?) GROUP BY model
+            """,(kind,kind,stack,stack)):
                 entry(r["model"]).update(reviewed=r["reviewed"],accepted=r["accepted"],rework=r["rework"],tokens=r["tokens"])
             for r in db.execute("""
                 SELECT a.model,COALESCE(a.category,CASE WHEN a.exit_code=0 THEN NULL ELSE 'unknown' END) failure,COUNT(*) n
                 FROM attempts a JOIN tasks t ON t.id=a.task_id
-                WHERE a.model IS NOT NULL AND a.ended_at IS NOT NULL AND (? IS NULL OR t.task_kind=?)
+                WHERE a.model IS NOT NULL AND a.ended_at IS NOT NULL AND (? IS NULL OR t.task_kind=?) AND (? IS NULL OR stack_of(t.files_json)=?)
                 GROUP BY a.model,failure
-            """,(kind,kind)):
+            """,(kind,kind,stack,stack)):
                 e=entry(r["model"]); e["attempts"]+=r["n"]
                 if r["failure"] is None:e["ok_attempts"]+=r["n"]
                 else:e["fail_by_category"][r["failure"]]=r["n"]
@@ -874,18 +889,18 @@ class Store:
                 if e["attempts"]:e["failure_rate"]=(e["attempts"]-e["ok_attempts"])/e["attempts"]
             for r in db.execute("""
                 SELECT a.model,AVG(a.ended_at-a.started_at) duration FROM attempts a JOIN tasks t ON t.id=a.task_id
-                WHERE a.model IS NOT NULL AND a.ended_at IS NOT NULL AND a.started_at IS NOT NULL AND (? IS NULL OR t.task_kind=?)
+                WHERE a.model IS NOT NULL AND a.ended_at IS NOT NULL AND a.started_at IS NOT NULL AND (? IS NULL OR t.task_kind=?) AND (? IS NULL OR stack_of(t.files_json)=?)
                 GROUP BY a.model
-            """,(kind,kind)):
+            """,(kind,kind,stack,stack)):
                 entry(r["model"])["avg_duration"]=r["duration"]
             for r in db.execute("""
                 SELECT model,AVG(COALESCE(input_tokens,0)+COALESCE(output_tokens,0)) per_success FROM tasks
                 WHERE model IS NOT NULL AND (accepted=1 OR status='completed') AND (input_tokens IS NOT NULL OR output_tokens IS NOT NULL)
-                      AND (? IS NULL OR task_kind=?) GROUP BY model
-            """,(kind,kind)):
+                      AND (? IS NULL OR task_kind=?) AND (? IS NULL OR stack_of(files_json)=?) GROUP BY model
+            """,(kind,kind,stack,stack)):
                 entry(r["model"])["tokens_per_success"]=r["per_success"] or None
             for r in db.execute("""SELECT model,task_kind,COUNT(*) n FROM tasks WHERE model IS NOT NULL
-                AND (? IS NULL OR task_kind=?) GROUP BY model,task_kind""",(kind,kind)):
+                AND (? IS NULL OR task_kind=?) AND (? IS NULL OR stack_of(files_json)=?) GROUP BY model,task_kind""",(kind,kind,stack,stack)):
                 entry(r["model"])["tasks_by_kind"][r["task_kind"]]=r["n"]
             return stats
 
