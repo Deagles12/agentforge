@@ -211,7 +211,7 @@ Other worker-related settings keys (validated on save):
 |---|---|
 | `worker_harnesses` | Per worker slot harness name: `opencode` (default, also for empty), `openrouter-direct` or `openai-compatible` (both experimental). |
 | `openai_base_url` | Base URL for `openai-compatible`; empty means the adapter's own default. |
-| `worker_limits` | Limits for direct harnesses: `max_iterations` 12, `max_tool_calls` 30, `max_context_tokens` 24000, `max_output_tokens` 4000, `wall_seconds` (none). Values must be positive; unknown keys are rejected. |
+| `worker_limits` | Limits for direct harnesses: `max_iterations` 12, `max_tool_calls` 30, `max_context_tokens` 24000, `max_output_tokens` 4000, `wall_seconds` (none). Optional OS limits for every worker process tree: `memory_mb` (per process), `job_memory_mb` (whole tree), `cpu_percent` (1-100). Values must be positive; unknown keys are rejected. OS limits are Windows Job Objects; each attempt's log says which limits were applied and which are "not in force" (e.g. `unsupported` on non-Windows). |
 | `dependency_ready` | `integrated` (default) or `completed`: when a `code_change` dependency counts as ready. |
 | `worker_isolation` | `best_effort` (default) or `strict`. `strict` refuses OpenCode workers and all test execution (blocker `isolation_unavailable`). Not an OS sandbox. |
 | `worktree_retention_days` | 14: age after which a failed, unreviewed task's clean worktree may be cleaned up. |
@@ -219,7 +219,7 @@ Other worker-related settings keys (validated on save):
 
 Task statuses: `queued`, `starting`, `running`, `testing`, `retry_wait` (next attempt scheduled, see `next_retry_at`), `completed`, `validation_failed`, `recovery_exhausted`, `failed`, `cancelled`, `blocked`.
 
-- **Cooldowns and circuit breaker.** A rate-limited or unavailable model is skipped (`model:<id>` circuit open) until its cooldown ends; then one probe attempt is allowed (half-open). A global quota error opens `account:openrouter`. `agentforge_recommend` reports `limited: true` only when every discovered free model is cooling down.
+- **Cooldowns and circuit breaker.** A rate-limited or unavailable model is skipped (`model:<id>` circuit open) until its cooldown ends; then one probe attempt is allowed (half-open). Cooldowns persist in `cooldowns.json` beside the project registry, so a service restart keeps them; an entry that already expired loads as half-open. A global quota error opens `account:openrouter`. `agentforge_recommend` reports `limited: true` only when every discovered free model is cooling down.
 - **Handoff to the coordinator.** When recovery gives up the task becomes `recovery_exhausted` with `owner: coordinator`, `fallback_allowed: true` and a `fallback_reason`. Only then should the coordinator redo it locally. Auth and fatal configuration errors are not retried; tell the user. Partial worktrees of failed attempts are kept and listed in the `recovery.attempts` of `agentforge_result`. Worktree setup is retried once before a `config_fatal` handoff.
 - **Retry keeps the task id.** A manual retry re-queues the same task row; attempt history is kept, numbering stays monotonic and the attempt budget restarts.
 - **MCP surface.** `agentforge_status` adds a `recovery` view per task, `recovery_active` and `coordinator_may_take`. `agentforge_wait` is a bounded long poll (max 25 s), `agentforge_cancel_task` cancels a task, `agentforge_enqueue` accepts `idempotency_key` so a repeated request returns the same task, and `agentforge_result` pages the diff with `offset`/`limit` and includes new untracked files.
@@ -232,22 +232,26 @@ Task statuses: `queued`, `starting`, `running`, `testing`, `retry_wait` (next at
 - **D. Dashboard:** `/api/projects` and a `project=` parameter on reads and actions, recovery states in the task views, same-id retry and cancel, SSE with `Last-Event-ID`/`after` cursor resume, hourly retention prune (events, logs and usage samples by count and age; unfinished or unreviewed tasks are kept), settings passthrough for the keys above. The top panel has a mode selector; Agents has attempt/model filters; Settings shows `worker_isolation`.
 - **E. Benchmarks:** `agentforge/benchmark.py`, `scripts/benchmark.py`, `scripts/smoke_live.py`. Numbers and caveats are only in [benchmark status](docs/benchmark-status.md); this README makes no savings claim.
 
+- **Runtime additions.** Cross-process wake: `add_task` touches `<db dir>/wake` and an idle scheduler in another process notices within about 0.1 s. The supervise loop passes worker output through the adapter's `events()` and failures through `normalize_error`. `add_dependency` refuses dependencies across runs. `route_evidence` feeds `recommend_route` the segment's own acceptance counts when the segment has enough samples, else the global ones.
+- **Resource sampling.** `agentforge/resources.py` reads RAM/CPU with ctypes (no `psutil`), Windows only. Benchmark rows carry `service_peak_rss_mb`, `service_cpu_s`, `children_peak_rss_mb`, `children_cpu_s`; unknown is `null`, never 0. Children values come from polling the process tree, so they are lower bounds (short-lived children can be missed).
+- **Dashboard token.** `/api/` GET routes need the per-process dashboard token in `X-AgentForge-Token`; `/api/stream` (EventSource cannot set headers) also accepts a derived stream ticket that is useless on other routes. Host/Origin checks still apply. The token is injected into the served page.
+- **OpenRouter chat launch.** The dashboard can open the OpenCode coordinator chat (`openrouter-chat`) in its own console on Windows. It first checks project and global consent, a selected free model and a saved OpenRouter key; the key is read by the chat process from the credential store, never passed on argv. One chat per project. Overview was made more compact.
+
 ## Worktree cleanup
 
-`AgentForge.cleanup_worktrees(dry_run=True)` (`agentforge/cleanup.py`) reports, and with `dry_run=False` removes, orphan worktrees and `agentforge/*` branches. There is no CLI command yet. Safety rules: only terminal tasks; completed tasks only once integrated; failed tasks only when reviewed or older than `worktree_retention_days`; cancelled tasks at once; worktrees with uncommitted or untracked changes, links, or no matching task are kept. Removal uses `git worktree remove` and `git branch -d`, never force.
+`python -m agentforge.cli cleanup-worktrees <repo> [--apply]` (backed by `AgentForge.cleanup_worktrees`, `agentforge/cleanup.py`) reports, and with `--apply` removes, orphan worktrees and `agentforge/*` branches. Without `--apply` it is a dry run. Safety rules: only terminal tasks; completed tasks only once integrated; failed tasks only when reviewed or older than `worktree_retention_days`; cancelled tasks at once; worktrees with uncommitted or untracked changes, links, or no matching task are kept. Removal uses `git worktree remove` and `git branch -d`, never force.
 
 ## Known limitations / not done
 
 - **AF-02 is partial.** AgentForge does not sandbox workers; it verifies worktrees contain no outbound links and runs git without hooks and user config. A worker process can still read and write anything the user account can. `strict` refuses OpenCode workers and test execution; use a separate account or VM for untrusted tasks. OpenCode keeps your real profile, and in `best_effort` validation runs worker-supplied tests on the host.
-- The cooldown registry is in memory: lost on service restart.
 - W19/W20 have automated server-side tests; the W19 browser check is still manual.
-- GET routes have no token; they rely on Host/Origin checks only.
-- OpenRouter launch is a manual command. Cross-process enqueue latency is up to 1 s, and cancel/SSE poll SQLite.
-- `add_dependency` has no cross-run check (not reachable from the public API).
-- Codex and Claude workers are not implemented. Adapter `events()`/`normalize_error` are not wired into the supervise loop.
+- The OpenRouter coordinator chat can be launched from the dashboard on Windows only; elsewhere it is a manual command. Cancel and SSE still poll SQLite.
+- Only `add_task` touches the cross-process wake file; other state changes are noticed by polling.
+- Codex and Claude workers are not implemented.
 - The direct OpenRouter and OpenAI-compatible adapters are experimental.
-- Coordinator baseline and token/cost savings are not measured; RAM/CPU of the service are not measured.
-- The live smoke run is n=1 and hit free-tier rate limits.
+- Coordinator baseline and token/cost savings are not measured. Service and worker RAM/CPU are sampled (see below); the only live samples so far are n=1 and the children RSS looks implausibly high (see benchmark status).
+- Job Object limits (`memory_mb`, `job_memory_mb`, `cpu_percent`) have a unit test on this host but enforcement under a real worker load was not exercised; on non-Windows they are reported as unsupported.
+- The live smoke runs are n=1 per cell and hit free-tier rate limits.
 - Some spec items are not covered; see [PROGRESS.md](PROGRESS.md).
 
 ## Files, permissions, and privacy

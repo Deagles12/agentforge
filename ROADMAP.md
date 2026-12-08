@@ -11,6 +11,7 @@
 - [x] Stage E. Benchmark and smoke tooling (see `docs/benchmark-status.md`).
 - [x] AF-02 partial. Verified path/git/env checks, `worker_isolation` best_effort|strict, orphan worktree cleanup (API only).
 - [ ] AF-02 remainder. OS-level sandbox for workers and test execution.
-- [ ] Persistent cooldown registry; CLI command for worktree cleanup.
+- [x] Persistent cooldown registry, Job Object limits, ctypes RAM/CPU sampling, cross-process wake, dashboard GET token, in-UI OpenRouter chat launch, worktree cleanup CLI.
+- [ ] Exercise Job Object limit enforcement under a real worker load (only a unit test so far); non-Windows limits.
 - [ ] Automated browser test for the dashboard (W19 browser check is manual; server-side tests are automated); remaining spec items.
-- [ ] Provider acceptance. Larger live runs on free models (smoke was n=1 and rate limited); coordinator baseline and RAM/CPU measurements.
+- [ ] Provider acceptance. Larger live runs on free models (smoke was n=1 and rate limited); coordinator baseline measurement; larger RAM/CPU samples.

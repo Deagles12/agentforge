@@ -33,7 +33,7 @@ Runner: `agentforge/benchmark.py`; CLI `scripts/benchmark.py`; smoke `scripts/sm
 - The runner plays the coordinator: it enqueues tasks, then copies each completed, in-scope worktree diff into the repo, commits, and records review and integration (so dependent tasks start from the integrated commit). Success means every task's independent acceptance check passes on the resulting tree.
 - Unknown metrics are `null` (CSV: empty). Failed and blocked runs stay in every rate. `blocked` means a recovery-exhausted task with a provider/config category (429, quota, auth, missing executable); `failed` means the acceptance check failed.
 - n < 5 is flagged "insufficient for conclusions". Percentiles are linear-interpolated over all runs with a duration.
-- Service RAM/CPU is `null` here: `psutil` is not installed in this environment.
+- RAM/CPU: `agentforge/resources.py` samples with ctypes (no `psutil`; Windows only). Columns `service_peak_rss_mb`, `service_cpu_s`, `children_peak_rss_mb`, `children_cpu_s`; `null` means unknown. Children are polled, so those values are lower bounds. The files dated 2026-12-08 04:xx predate this and still carry the older `ram_mb`/`cpu_s` columns, null there.
 
 ### Fixture results (scripted fake workers; NO model inference; measures AgentForge plumbing, not model quality)
 
@@ -74,7 +74,7 @@ Earlier live attempts, kept in `docs/benchmarks/20261208-042405-smoke-live.*` an
 - Codex/Claude coordinator baseline: `direct_baseline: not measured (requires a coordinator model session)`.
 - No token or cost savings claim. Token counts above include cached input (86-94% of it) and come from OpenCode usage events; the provider reports cost 0.0 for free models, which says nothing about a paid comparison.
 - Local models, other worker harnesses (openrouter-direct, openai-compatible), and any direct-vs-OpenCode comparison.
-- Service RAM/CPU (no `psutil`), live runs of the other scenarios (bugfix, 200-file repo, dependent, test-writing), and live n >= 5 per cell (free-tier limits and the 15-minute budget).
+- RAM/CPU in the earlier 04:xx files (recorded before ctypes sampling existed; see the live section below for newer rows), live runs of the other scenarios (bugfix, 200-file repo, dependent, test-writing), and live n >= 5 per cell (free-tier limits and the 15-minute budget).
 - Fixture tokens/cost are null by design (fake workers report no usage).
 
 ### Findings
@@ -82,3 +82,18 @@ Earlier live attempts, kept in `docs/benchmarks/20261208-042405-smoke-live.*` an
 1. Free OpenRouter models are heavily rate limited: recovery policy rotated models and eventually finished 3 of 4 live runs, but wall time was 1-3.5 minutes for five one-line file moves and one 5-worker run was exhausted.
 2. Rare Windows-only `Worktree path escaped selected workspace` fatal at 5 workers (see above).
 3. Small tasks consumed about 145-210k input tokens per task including failed attempts (mostly cached context), consistent with the earlier 2026-12-02 check.
+
+## Live smoke re-run, 2026-12-08 (live; n = 1 per cell; not comparable to fixture rows)
+
+Same `smoke_swarm` task (5 independent file moves) via `scripts/smoke_live.move_scenario`, real OpenCode, free OpenRouter models only, throwaway repo with a private registry and project consent granted inside that temp project only. The saved OpenRouter key was already present in the credential store (not entered or read by me). The script's fixed plan runs 1/3/5/failure, so I drove one cell at a time with a scratch wrapper around `run_scenario` and `write_results` (no repo file changed). Raw files: `docs/benchmarks/20261208-073137-smoke-live-w1.json|csv`, `20261208-073316-smoke-live-w3.json|csv`.
+
+| Workers | Status | Tasks passing check | Wall s | Attempts (retries) | Input / output tokens (incl. cache) | Cost | service peak RSS MB / CPU s | children peak RSS MB / CPU s |
+|---:|---|---:|---:|---:|---|---|---|---|
+| 1 | ok | 5/5 | 215.1 | 12 (7) | 686,620 / 2,100 | 0.0 reported | 33.2 / 68.47 | 8887.1 / 109.53 |
+| 3 | blocked | 4/5 | 93.2 | 16 (11) | 631,059 / 1,479 | 0.0 reported | 33.6 / 36.03 | 11512.5 / 164.55 |
+
+- Retry/fallback evidence (real, from the attempts table): in the 1-worker run three tasks needed 3-4 attempts with `model_rate_limit` across 3-4 models before completing; two completed first try. In the 3-worker run `move4` exhausted 4 attempts on `model_rate_limit` (`recovery_exhausted`, handed to the coordinator; the OpenRouter message pointed at the free-tier/BYOK limits) while three others needed 3-4 attempts. Models seen in both runs: gemma-4-26b, gemma-4-31b, lfm-3-1.7b, nemotron-3-nano (all `:free`).
+- Tokens and cost are as OpenCode reported them; cached input is 91% (w1) and 90% (w3) of input. Cost 0.0 for free models says nothing about a paid comparison.
+- RAM/CPU: first live rows with the ctypes sampler. Service values are plausible. The children peak RSS (8.9 and 11.5 GB) is not trusted: it is far larger than the machine's likely working set for these workers and may double-count shared or mapped memory; treat it as unverified until the sampler is checked against Task Manager. Children values are polled lower bounds in design, which this contradicts, so no conclusion is drawn.
+- The 5-worker scenario and the controlled-failure scenario were NOT run: the 3-worker run was rate limited, and the task said not to escalate.
+- n = 1 per cell: no performance, speed-up or reliability conclusion. The 1-worker pass versus 3-worker block reflects free-tier rate limits on that day, not worker-count scaling. Earlier 04:xx runs above are likewise separate samples.

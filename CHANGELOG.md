@@ -29,9 +29,19 @@
 
 - Worker isolation checks (`isolation.py`): links/junctions refused, git run without hooks and user config, env allowlist, scratch HOME for direct workers. `worker_isolation` `best_effort|strict`; `strict` refuses OpenCode workers and test execution. Not an OS sandbox.
 - `settings.json` `schema_version` 2 with migration; unknown keys are reported; new keys `worker_isolation`, `worktree_retention_days`.
-- Orphan worktree/branch cleanup: `AgentForge.cleanup_worktrees(dry_run=True)`; no CLI command yet.
+- Orphan worktree/branch cleanup: `AgentForge.cleanup_worktrees(dry_run=True)`.
 - Recovery skips projects whose scheduler lock is held; ranking segmented by task kind and stack; `credentials.redact` also masks Bearer, password, GitHub tokens and PEM blocks.
 - Dashboard: attempt/model filters, Agents filters, mode selector in the top panel, `worker_isolation` in Settings. W19/W20 have automated server-side tests.
+
+## AgentForge 2.0 - follow-up
+
+- Cooldowns persist: `CooldownRegistry.persistent` writes `cooldowns.json` beside the project registry; entries that expired while the service was down load half-open.
+- `worker_limits` accepts `memory_mb`, `job_memory_mb`, `cpu_percent` (Windows Job Objects); each attempt's log reports applied limits and those "not in force". Non-Windows: unsupported.
+- `agentforge/resources.py`: ctypes RAM/CPU sampling without psutil. Benchmark rows gain `service_peak_rss_mb`, `service_cpu_s`, `children_peak_rss_mb`, `children_cpu_s` (null when unknown; children values are polled lower bounds).
+- Adapter `events()` and `normalize_error` are used by the supervise/failure path. `add_dependency` rejects cross-run dependencies. `route_evidence` makes `recommend_route` use segment evidence.
+- Cross-process wake file (`<db dir>/wake`, about 0.1 s) replaces up-to-1 s enqueue latency for `add_task`.
+- Dashboard: token required on `/api` GET routes (SSE uses a derived ticket); OpenRouter coordinator chat can be launched from the UI on Windows after consent/key/model checks; compact Overview.
+- CLI: `cleanup-worktrees <repo> [--apply]`.
 
 ## Unreleased
 

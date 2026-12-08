@@ -10,18 +10,18 @@ Done, with tests:
 - **E.** `agentforge/benchmark.py`, `scripts/benchmark.py`, `scripts/smoke_live.py`. Results and caveats: [docs/benchmark-status.md](docs/benchmark-status.md).
 - Worktree setup uses one resolved workspace path with a lexical containment check and one retry (an intermittent "escaped selected workspace" fatal appeared once in a benchmark; not reproduced, hardened).
 
+- **Follow-up (after the AF-02 pass).** Persistent cooldowns (`CooldownRegistry.persistent`, `cooldowns.json` beside the registry; expired entries load half-open). Job Object limits via `worker_limits` `memory_mb`/`job_memory_mb`/`cpu_percent`, with the applied vs not-in-force result logged per attempt. ctypes RAM/CPU sampling (`agentforge/resources.py`, no psutil) and benchmark columns `service_peak_rss_mb`, `service_cpu_s`, `children_peak_rss_mb`, `children_cpu_s`. Adapter `events()`/`normalize_error` wired into `_supervise`/`_failure`. `add_dependency` same-run rule. `route_evidence` for segmented `recommend_route`. Cross-process wake (`<db dir>/wake`, ~0.1 s). Dashboard token on `/api` GET plus an SSE ticket. In-UI OpenRouter chat launch (Windows; consent, key and model prechecks). Compact Overview. `cleanup-worktrees <repo> [--apply]` CLI.
 - **AF-02 (partial).** `isolation.py`: verified path/git/env checks, `worker_isolation` best_effort|strict, `settings.json` `schema_version` 2 with migration. Orphan worktree cleanup (`cleanup.py`, `cleanup_worktrees(dry_run=True)`, `worktree_retention_days`). Recovery skips projects whose scheduler lock is held; ranking is segmented by kind/stack; wider secrets redaction; automated server-side tests for W19/W20; dashboard attempt/model and Agents filters, mode selector, `worker_isolation` in Settings.
 
 Known limitations / not done:
 - No OS sandbox: OpenCode keeps the real profile, and best_effort validation runs worker-supplied tests on the host. Use a separate account or VM for untrusted tasks.
-- Cooldown registry is in memory only.
 - W19 browser check is manual.
-- GET routes have no token (Host/Origin only); OpenRouter launch is a manual command; cross-process enqueue latency up to 1 s and SQLite polling for cancel/SSE.
-- `add_dependency` lacks a cross-run check (not reachable from the public API).
-- Codex/Claude workers are not implemented; adapter `events()`/`normalize_error` are not wired into the supervise loop; no CLI command for worktree cleanup.
+- Cancel and SSE still poll SQLite; only `add_task` touches the cross-process wake file.
+- Job Object limits (`memory_mb`, `job_memory_mb`, `cpu_percent`) were not exercised for enforcement beyond a unit test on this host; unsupported on non-Windows.
+- Codex/Claude workers are not implemented.
 - Direct OpenRouter and OpenAI-compatible adapters are experimental.
-- Coordinator baseline and savings are not measured; RAM/CPU are not measured.
-- Live smoke is n=1 and hit free-tier rate limits.
+- Coordinator baseline and savings are not measured. RAM/CPU columns exist (ctypes sampling, children are polled lower bounds, null when unknown) but live samples are tiny.
+- Live smoke is n=1 per cell and hits free-tier rate limits.
 - Some spec items are not covered.
 
 ## Native integration
