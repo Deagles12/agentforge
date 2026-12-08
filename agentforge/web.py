@@ -26,6 +26,7 @@ from .config import access_directories, is_within
 from dataclasses import replace
 import secrets
 from .native import NativeGateway, token_file
+from .projects import recover_all
 from .providers import discover_models
 from .process_tree import WorkspaceLock
 from .coordinators import COORDINATORS, CoordinatorOptions
@@ -656,6 +657,9 @@ def serve(project: Path | None = None, *, port: int = 8765, open_browser: bool =
             token_file().write_text(dashboard.native_token,encoding='ascii')
             stack.callback(token_file().unlink,missing_ok=True)
             dashboard.agent.store.recover_runs()
+            for item in recover_all(lambda: dashboard.agent.settings):
+                if 'error' in item:
+                    print(f"Recovery skipped {item['project']}: {item['error']}", flush=True)
             if not dashboard.agent.store.dashboard_state(0)[2]:
                 dashboard.agent.pause()
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:

@@ -5,7 +5,7 @@ Format: `D## [tag] decision` (one line). Superseded: strike it through and point
 Tags: tech, sec, tool, open.
 
 ## Index
-- Tech: D01, D02, D03, D04, D05
+- Tech: D01, D02, D03, D04, D05, D08, D09, D10
 - Security: D06
 - Open: D07
 
@@ -16,6 +16,9 @@ Tags: tech, sec, tool, open.
 - D04 [tech] Recovery policy lives in `agentforge/recovery.py` (defaults: 4 attempts, 1 same-model retry, backoff 3/8/15s, startup 60s, idle 180s, exec 900s, budget 300s), overridable via `recovery` in settings.json.
 - D05 [tech] A worker that gives up ends in `recovery_exhausted` with `owner=coordinator` (single atomic handoff). Only then may the coordinator redo the task locally. OpenCode internal 429 retries are cut at the first `retry` event so retries are not multiplied.
 - D06 [sec] External-model delegation needs explicit per-project consent (`project-consent <repo> allow`) plus global consent; the old default-on is removed. Git worktrees are not a sandbox (AF-02 still open).
+- D08 [tech] Retry re-queues the same task row (logical id kept); attempt numbers stay monotonic, `attempt_floor` restarts the policy budget.
+- D09 [tech] A code_change dependency is ready only once the predecessor is integrated (`dependency_ready=integrated`, or `completed` in settings); successor worktree starts from the newest `integrated_commit`. Dependencies must stay within one run.
+- D10 [tech] One shared scheduler per project (hub) for all native sessions; pause/stop are session-scoped; startup recovery covers all projects in `projects.json` and never launches workers.
 
 ## Open questions
 - D07 [open] AF-02 real filesystem isolation for workers and test execution; cooldown registry is in-memory only (lost on restart).

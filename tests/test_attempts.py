@@ -112,7 +112,7 @@ class AttemptsTest(unittest.TestCase):
         task, a = self.started()
         self.store.mark_recovery_exhausted(task, 1, 'x')
         new = self.store.change_task(task, 'retry')
-        self.assertNotEqual(new, task)
+        self.assertEqual(new, task)
         self.assertEqual(self.store.task(new)['status'], 'queued')
 
     def test_recover_runs_closes_attempts(self):

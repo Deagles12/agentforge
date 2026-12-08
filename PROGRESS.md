@@ -14,6 +14,10 @@ Not done:
 - The cooldown registry is in memory only and is lost on restart.
 - Stages B-E are not started.
 
+## AgentForge 2.0 - stage B (B1: store, scheduler, validation)
+
+Done: AF-05 (shared scheduler, per-run cancel/pause, fairness), AF-06 (retry keeps task id), AF-07 (integration-gated dependencies, base from integrated commit), validation adapters and states, acceptance/scope violations, wake event; W12, W15, W16 covered in `tests/test_dag_acceptance.py`.
+
 ## Native integration
 
 - The local service owns project-bound native worker queues. The stdio bridge forwards MCP calls without spawning a coordinator. The browser is optional.

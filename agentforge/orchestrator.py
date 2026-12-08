@@ -15,6 +15,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Callable
 
+from .validation import run_specs, run_validation, validate_test_modules, validation_environment  # noqa: F401 (re-exported)
 from .config import Settings, is_within, validate_workspace, worker_environment
 from .db import Store, TERMINAL
 from .recovery import Attempt, Category, CooldownRegistry, Failure, RecoveryPolicy, classify_failure, plan_next
@@ -27,46 +28,38 @@ from .process_tree import ProcessTree, WorkspaceLock
 SECRET_PATTERN=re.compile(r"(?is)(?:-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:api[_-]?key|access[_-]?token|client[_-]?secret|password)\s*[:=]\s*[^\s,;]{8,}|\bBearer\s+[A-Za-z0-9._~+/-]{16,}|\b(?:sk-[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,})\b)")
 RATE_LIMIT=re.compile(r"429|rate[-_ ]limit|free-models-per-day")
 SETUP_RETRY_DELAY=(0.5,1.0)
-TEST_MODULE=re.compile(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$")
 
 
 def worker_slots(value: int) -> int:
     return max(1, min(5, int(value)))
 
 
-def validate_test_modules(modules: list[str]) -> list[str]:
-    values=[]
-    for module in modules[:10]:
-        if not isinstance(module,str) or not TEST_MODULE.fullmatch(module):
-            raise ValueError("Validation targets must be Python unittest module names")
-        values.append(module)
-    return values
-
-
-def run_validation(worktree: Path, modules: list[str], timeout: int = 180, on_start=None) -> subprocess.CompletedProcess:
-    safe_modules=validate_test_modules(modules)
-    if not safe_modules:
-        return subprocess.CompletedProcess([],0,"","No validation requested")
-    command = [sys.executable,'-m','unittest',*safe_modules,'-v']
-    tree = ProcessTree()
-    process = tree.launch(command,cwd=worktree,env=validation_environment(),stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,errors='replace')
-    process.agentforge_tree = tree
-    try:
-        if on_start:
-            on_start(process)
-        stdout,stderr = process.communicate(timeout=max(1,min(180,int(timeout))))
-        return subprocess.CompletedProcess(command,process.returncode,stdout,stderr)
-    finally:
-        tree.close()
-        if process.poll() is None:
-            process.wait(timeout=5)
-
-
-def validation_environment(source: dict[str,str] | None = None) -> dict[str,str]:
-    source=source if source is not None else os.environ
-    return {key:value for key,value in source.items()
-            if key.casefold() in {"path","systemroot","windir","comspec","temp","tmp"}}
+def compute_acceptance(worktree: Path, base: str | None, files: list[str]) -> dict:
+    """Paths the worker changed (committed, modified or untracked) and those outside the declared scope."""
+    git = ['git','-C',str(worktree)]
+    status = subprocess.run([*git,'status','--porcelain=v1','-z','--untracked-files=all'],capture_output=True,text=True,
+                            encoding='utf-8',errors='replace',timeout=30).stdout.split('\0')
+    changed, untracked, index = set(), set(), 0
+    while index < len(status):
+        entry = status[index]
+        index += 1
+        if len(entry) < 4:
+            continue
+        code, path = entry[:2], entry[3:]
+        changed.add(path)
+        if code == '??':
+            untracked.add(path)
+        if code[0] in 'RC' and index < len(status):
+            changed.add(status[index])
+            index += 1
+    if base:
+        diff = subprocess.run([*git,'diff','--name-only','-z',base,'HEAD'],capture_output=True,text=True,
+                              encoding='utf-8',errors='replace',timeout=30)
+        changed.update(path for path in diff.stdout.split('\0') if path)
+    scope = [entry.replace('\\','/') for entry in files]
+    outside = sorted(path for path in changed if scope and not any(
+        path.startswith(entry) if entry.endswith('/') else path == entry for entry in scope))
+    return {'changed':sorted(changed),'scope_violations':outside,'untracked':sorted(untracked)}
 
 
 def launch_worker(command: list[str], cwd: Path, env: dict[str,str]) -> subprocess.Popen:
@@ -121,6 +114,7 @@ class AgentForge:
         self.store = store or Store(self.root / "state.sqlite3")
         self.settings = settings or Settings.load()
         self._stop = threading.Event()
+        self._wake = threading.Event()
         self._thread: threading.Thread | None = None
         self._running: set[str] = set()
         self._processes: dict[str, subprocess.Popen] = {}
@@ -135,7 +129,7 @@ class AgentForge:
 
     def enqueue(self, title: str, prompt: str, depends_on: list[str] | None = None,
                 context: str = "", files: list[str] | None = None, tests: list[str] | None = None,
-                idempotency_key: str | None = None, task_kind: str = 'code_change') -> str:
+                idempotency_key: str | None = None, task_kind: str = 'code_change', run_id: str | None = None) -> str:
         if idempotency_key is not None and (not isinstance(idempotency_key,str) or not 0<len(idempotency_key)<=128):
             raise ValueError('idempotency_key must be a string of 1-128 characters')
         if not title.strip() or not prompt.strip():
@@ -154,8 +148,10 @@ class AgentForge:
                 raise ValueError("Secret-looking files cannot be included in worker scope")
             safe_files.append(raw.replace("\\","/"))
         test_modules=validate_test_modules(tests or [])
-        return self.store.add_task(title.strip()[:160], prompt.strip()[:4000], depends_on, context.strip()[:4000], safe_files,test_modules,
-                                   run_id=self.run_id, idempotency_key=idempotency_key, task_kind=task_kind)
+        task_id = self.store.add_task(title.strip()[:160], prompt.strip()[:4000], depends_on, context.strip()[:4000], safe_files,test_modules,
+                                      run_id=run_id or self.run_id, idempotency_key=idempotency_key, task_kind=task_kind)
+        self._wake.set()
+        return task_id
 
     def start(self) -> None:
         with self._scheduler_lock:
@@ -163,6 +159,7 @@ class AgentForge:
                 if self._stop.is_set():
                     raise ValueError('Scheduler is stopping')
                 self.store.set_control('queue','running')
+                self._wake.set()
                 return
             lease = WorkspaceLock(self.root / 'scheduler.lock')
             lease.__enter__()
@@ -172,6 +169,7 @@ class AgentForge:
                 self._stop.clear()
                 self.store.set_control('queue','running')
                 self.store.set_control('max_workers',str(worker_slots(self.settings.max_workers)))
+                self.store.set_control('dependency_ready',self.settings.dependency_ready)
                 self._thread = threading.Thread(target=self._owned_loop,args=(lease,),name='agentforge-scheduler',daemon=True)
                 self._thread.start()
             except BaseException:
@@ -196,6 +194,7 @@ class AgentForge:
     def stop(self) -> None:
         self.store.set_control("queue", "stopped")
         self._stop.set()
+        self._wake.set()
         with self._process_lock: processes=list(self._processes.values())
         for process in processes:
             if process.poll() is None:
@@ -224,11 +223,14 @@ class AgentForge:
                     if slots > 0:
                         occupied = {slot for _, slot in futures.values()}
                         available = iter(slot for slot in range(limit) if slot not in occupied)
+                        paused = self.store.paused_runs()
                         resumed = [t for t in self.store.tasks(limit=limit,run_id=self.run_id,state='retry_wait',oldest=True)
-                                   if t['id'] not in self._running][:slots]
+                                   if t['id'] not in self._running and t['run_id'] not in paused][:slots]
                         claimed = self.store.claim_ready_tasks(limit,self.run_id,available=slots-len(resumed)) if slots>len(resumed) else []
                         for task, resume in [(t,True) for t in resumed]+[(t,False) for t in claimed]:
-                            if task["id"] in self._running:
+                            if task["id"] in self._running:  # a retried task whose previous worker thread is still winding down
+                                if not resume:
+                                    self.store.update_task(task["id"],status='queued',force=True)
                                 continue
                             self._running.add(task["id"])
                             slot = next(available)
@@ -239,7 +241,9 @@ class AgentForge:
                                 ('worker_role',self.settings.worker_roles),
                             ):
                                 task[key] = values[slot] if slot < len(values) else ''
-                            futures[pool.submit(self._run_task, task, resume)] = (task["id"], slot)
+                            future = pool.submit(self._run_task, task, resume)
+                            future.add_done_callback(lambda _f: self._wake.set())
+                            futures[future] = (task["id"], slot)
                     if self.stop_when_drained and not futures:
                         self.pause()
                         break
@@ -252,7 +256,8 @@ class AgentForge:
                     except Exception as exc:
                         self.store.update_task(task_id, status="failed", error=redact(exc))
                         self.store.log(task_id, "ERROR", redact(exc))
-                time.sleep(0.2)
+                self._wake.wait(1.0)
+                self._wake.clear()
             for future in futures:
                 future.cancel()
 
@@ -345,18 +350,32 @@ class AgentForge:
             process = self._processes.get(task_id)
         if process is not None and process.poll() is None:
             process.agentforge_tree.close()
+        self._wake.set()
         return status
+
+    def cancel_run(self, run_id: str) -> list[str]:
+        ids = self.store.cancel_run_tasks(run_id)
+        with self._process_lock:
+            processes = [self._processes[i] for i in ids if i in self._processes]
+        for process in processes:
+            if process.poll() is None:
+                process.agentforge_tree.close()
+        self._wake.set()
+        return ids
+
+    def acceptance(self, task_id: str) -> dict:
+        return self.store.acceptance(task_id)
 
     def recovery_view(self, task_id: str) -> dict:
         task = self.store.task(task_id)
-        attempts = task['attempts']
+        attempts = [a for a in task['attempts'] if a['number'] > task['attempt_floor']]
         terminal = task['status'] in TERMINAL
         return {'status': task['status'], 'owner': task['owner'], 'attempt': len(attempts),
                 'attempts_remaining': 0 if terminal else max(0, self.policy.max_attempts - len(attempts)),
                 'next_retry_at': task['next_retry_at'],
                 'fallback_allowed': task['status'] == 'recovery_exhausted' and task['owner'] == 'coordinator',
                 'fallback_reason': task['fallback_reason'], 'error_category': task['error_category'],
-                'attempts': attempts}
+                'attempts': task['attempts']}
 
     def _supervise(self, task_id, attempt_id, generation, process, model, usage, total):
         """Watch one worker process; returns (verdict, exit code, output tail, rate-limit line, classifier signal)."""
@@ -481,14 +500,27 @@ class AgentForge:
             try:
                 executable, isolation_flags, models = self._probe()
                 candidates = self._candidates(task,models)
-                base = state['base_commit'] or subprocess.run(['git','-C',str(self.workspace),'rev-parse','HEAD'],capture_output=True,
-                                                              text=True,timeout=10,check=True).stdout.strip()
-                return executable, isolation_flags, candidates, base
+                return executable, isolation_flags, candidates, state['base_commit'] or self._base_commit(task['id'])
             except FileNotFoundError:
                 raise
             except Exception:
                 if not left or self._stop.wait(random.uniform(*SETUP_RETRY_DELAY)):
                     raise
+
+    def _base_commit(self, task_id: str) -> str:
+        """Newest integrated commit of a dependency when it is still reachable, else the workspace HEAD."""
+        git = ['git','-C',str(self.workspace)]
+        with self.store.connect() as db:
+            deps = db.execute("""SELECT p.id,p.integrated_commit FROM dependencies d JOIN tasks p ON p.id=d.depends_on
+                WHERE d.task_id=? AND p.integrated_commit IS NOT NULL ORDER BY p.integrated_at DESC""",(task_id,)).fetchall()
+        for dep, commit in deps:
+            if subprocess.run([*git,'cat-file','-e',commit+'^{commit}'],capture_output=True,timeout=10).returncode == 0:
+                self.store.log(task_id,'INFO',f'Worktree base: integrated commit {commit[:12]} of dependency {dep}')
+                return commit
+            self.store.log(task_id,'WARNING',f'Integrated commit {commit[:12]} of dependency {dep} is not reachable')
+        head = subprocess.run([*git,'rev-parse','HEAD'],capture_output=True,text=True,timeout=10,check=True).stdout.strip()
+        self.store.log(task_id,'INFO',f'Worktree base: workspace HEAD {head[:12]}')
+        return head
 
     def _run_task(self, task: dict, resume: bool = False) -> None:
         task_id, policy, store = task['id'], self.policy, self.store
@@ -519,7 +551,9 @@ class AgentForge:
             ("\n\nFiles in scope:\n"+"\n".join("- "+p for p in json.loads(task.get("files_json") or "[]")) if task.get("files_json") else "")
         )
         rows = store.attempts(task_id)
-        history = [Attempt(r['number'],r['model'],_category(r['category']),r['started_at'],r['ended_at'] or r['started_at']) for r in rows]
+        floor = state['attempt_floor']
+        history = [Attempt(r['number'],r['model'],_category(r['category']),r['started_at'],r['ended_at'] or r['started_at'])
+                   for r in rows if r['number'] > floor]
         total: dict = {}
         for row in rows:
             for key, value in (row['usage'] or {}).items():
@@ -542,7 +576,7 @@ class AgentForge:
             if blocked:
                 self._handoff(task_id,generation,f'fatal: permission: {blocked}',Category.AUTH.value)
                 return
-            number = len(history)+1
+            number = floor+len(history)+1
             suffix = '' if number == 1 else f'-a{number}'
             worktree = self.worktrees / (task_id+suffix)
             try:
@@ -618,30 +652,28 @@ class AgentForge:
             store.update_task(task_id,generation=generation,model=decision.model)
             store.log(task_id,"WARNING",f"{decision.reason}; next attempt on {decision.model} in {decision.delay:.1f}s")
             model, wait_until, waited = decision.model, retry_at, True
+        if task.get('task_kind','code_change') == 'code_change':
+            acceptance = compute_acceptance(worktree,base,json.loads(task.get('files_json') or '[]'))
+            store.record_acceptance(task_id,acceptance)
+            if acceptance['scope_violations']:
+                store.log(task_id,'WARNING','Changes outside the declared scope: '+', '.join(acceptance['scope_violations'][:20]))
         modules=json.loads(task.get("tests_json") or "[]")
         if modules:
             store.update_task(task_id,generation=generation,status='testing')
             try:
-                result=run_validation(worktree,modules,on_start=lambda process:self._register_validation(task_id,process))
+                state,output=run_specs(worktree,modules,on_start=lambda process:self._register_validation(task_id,process))
                 if self._stop.is_set() or self._cancel_requested(task_id):
                     store.update_task(task_id,status='cancelled',force=True)
                     return
-                output=redact((result.stdout+"\n"+result.stderr).strip())
-                store.log(task_id,"INFO",output or "Host-side unittest validation produced no output")
-                if result.returncode:
-                    store.record_validation(task_id,"failed")
-                    store.update_task(task_id,status="validation_failed",error=f"Validation failed with exit code {result.returncode}")
-                    store.log(task_id,"ERROR","Validation failed; Codex review is required before retry")
+                store.log(task_id,"INFO",redact(output))
+                store.record_validation(task_id,state)
+                if state in ('failed','timed_out'):
+                    store.update_task(task_id,status="validation_failed",
+                                      error="Validation timed out" if state == 'timed_out' else "Validation failed")
+                    store.log(task_id,"ERROR",f"Validation {state.replace('_',' ')}; Codex review is required before retry")
                     return
-                store.record_validation(task_id,"passed")
-            except subprocess.TimeoutExpired:
-                if self._stop.is_set() or self._cancel_requested(task_id):
-                    store.update_task(task_id,status='cancelled',force=True)
-                    return
-                store.record_validation(task_id,"failed")
-                store.update_task(task_id,status="validation_failed",error="Validation timed out after 180 seconds")
-                store.log(task_id,"ERROR","Validation timed out; no automatic model retry was made")
-                return
+                if state == 'skipped':
+                    store.log(task_id,"WARNING","Validation skipped (runner unavailable); the task is not verified")
             finally:
                 with self._process_lock:
                     self._processes.pop(task_id,None)

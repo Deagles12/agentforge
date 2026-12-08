@@ -1,5 +1,6 @@
 """Native MCP bridge. The web service owns workers, not the client subprocess."""
 from dataclasses import replace
+import hashlib
 from http.client import HTTPConnection
 import json
 import os
@@ -17,6 +18,7 @@ from .config import Settings, is_within, validate_workspace
 from .credentials import redact
 from .db import TERMINAL
 from .policy import delegation_denied, load_global
+from .projects import register
 from .providers import discover_models
 from .routing import rank_models, recommend_route
 from .runtime import project_settings, service
@@ -104,10 +106,65 @@ def worktree_diff(root, target):
     return redact(diff.stdout), redact(listing[:8000])
 
 
+def _digest(path):
+    path = Path(path)
+    return hashlib.sha256(path.read_bytes().replace(b'\r\n',b'\n')).digest() if path.is_file() else None
+
+
+def verify_integration(agent, task):
+    """Every file the worker changed (incl. new and deleted ones) must match the working tree, ignoring CRLF/LF."""
+    if not task['worktree']:
+        return
+    root = Path(task['worktree']).resolve()
+    if not root.is_dir() or not is_within(root,agent.worktrees):
+        raise ValueError('The task worktree is gone; integration cannot be verified.')
+    found = agent.acceptance(task['id'])
+    paths = sorted({*found.get('changed',()),*found.get('untracked',())})
+    bad = [p for p in paths if _digest(root/p) != _digest(Path(agent.workspace)/p)]
+    if bad:
+        raise ValueError('Not integrated yet, the working tree differs from the worker result: '
+                         +', '.join(bad[:10])+(f' (+{len(bad)-10} more)' if len(bad)>10 else ''))
+
+
+def integrate(agent, task_id):
+    task = agent.store.task(task_id)
+    if task['status']=='completed' and task['reviewed'] and task['accepted'] and task['integrated_at'] is None:
+        verify_integration(agent,task)
+    try:
+        head = subprocess.run(['git','-C',str(agent.workspace),'rev-parse','HEAD'],capture_output=True,text=True,timeout=10).stdout.strip()
+    except (subprocess.SubprocessError,OSError):
+        head = ''
+    agent.store.record_integration(task_id,commit=head or None)
+
+
+def acceptance_view(agent, task_id):
+    try:
+        return agent.acceptance(task_id)
+    except (subprocess.SubprocessError,OSError,ValueError) as exc:
+        return {'error':redact(exc)[:300]}
+
+
+class Session:
+    """One chat of a project: its own run on the project's shared scheduler (`hub`)."""
+    def __init__(self, hub, run_id):
+        self.hub, self.run_id = hub, run_id
+
+    def __getattr__(self, name):
+        return getattr(self.hub,name)
+
+    def enqueue(self, *args, **kwargs):
+        return self.hub.enqueue(*args,run_id=self.run_id,**kwargs)
+
+
+def _hub(record):
+    return record.hub if isinstance(record,Session) else record
+
+
 class NativeGateway:
     def __init__(self, dashboard):
         self.dashboard = dashboard
         self.sessions = {}
+        self.hubs = {}
         self.closing = set()
         self.lock = Lock()
 
@@ -126,24 +183,33 @@ class NativeGateway:
                     return {'project':str(root),'run_id':bound.run_id}
                 if len(self.sessions)>=64:
                     raise ValueError('Too many native sessions.')
-                agent = service(root)
-                selected = getattr(self.dashboard.agent, 'settings', None)
-                if isinstance(selected, Settings):
-                    agent.settings = replace(agent.settings, max_workers=selected.max_workers,
-                        worker_models=selected.worker_models, worker_fallbacks=selected.worker_fallbacks,
-                        worker_names=selected.worker_names, worker_roles=selected.worker_roles)
-                agent.openrouter_only = True
-                agent.delegation_check = lambda: delegation_denied(root,global_settings=self._global())
+                hub = self.hubs.get(root)
+                if hub is None:
+                    hub = self.hubs[root] = self._new_hub(root)
+                hub.stop_when_drained = False  # a new chat revives a hub that was draining
+                register(root)
                 model = args.get('model') if client == 'openrouter' else None
                 if not isinstance(model,str) or not re.fullmatch(r'openrouter/[a-zA-Z0-9_.:/-]{1,149}:free',model):
                     model = None
-                agent.run_id = agent.store.begin_run(NATIVE_RUN_PROMPT,client,requested_model=model)
-                agent.store.update_run(agent.run_id,'running')
-                self.sessions[session] = agent
-                return {'project':str(root),'run_id':agent.run_id}
+                run_id = hub.store.begin_run(NATIVE_RUN_PROMPT,client,requested_model=model)
+                hub.store.update_run(run_id,'running')
+                self.sessions[session] = Session(hub,run_id)
+                return {'project':str(root),'run_id':run_id}
             if not bound:
                 raise ValueError('Call agentforge_set_project with the current Git root first.')
         return self._call(bound,name,args)
+
+    def _new_hub(self, root):
+        hub = service(root)
+        selected = getattr(self.dashboard.agent, 'settings', None)
+        if isinstance(selected, Settings):
+            hub.settings = replace(hub.settings, max_workers=selected.max_workers,
+                worker_models=selected.worker_models, worker_fallbacks=selected.worker_fallbacks,
+                worker_names=selected.worker_names, worker_roles=selected.worker_roles)
+        hub.openrouter_only = True
+        hub.run_id = None  # one scheduler serves every session of the project
+        hub.delegation_check = lambda: delegation_denied(root,global_settings=self._global())
+        return hub
 
     def _global(self):
         return getattr(self.dashboard.agent,'settings',None) or load_global()
@@ -158,7 +224,7 @@ class NativeGateway:
             if denied:
                 return {'route':'script' if route['route']=='script' else 'codex','reason':denied}
             cooldowns = agent.cooldowns.snapshot()
-            busy = [t['id'] for t in agent.store.tasks(100) if t['status'] in ('retry_wait','starting','running')]
+            busy = [t['id'] for t in agent.store.tasks(100,run_id=agent.run_id) if t['status'] in ('retry_wait','starting','running')]
             extra = {'cooldowns':cooldowns,'recovery_active':status_view(agent,agent.run_id)['recovery_active']}
             if busy:
                 extra['note'] = f'Tasks {busy} are still being handled by workers (retries are automatic); do not duplicate them locally.'
@@ -207,13 +273,14 @@ class NativeGateway:
         if name == 'agentforge_review_queue':
             return {'tasks':agent.store.pending_native_reviews(NATIVE_RUN_PROMPT, REVIEWABLE_STATES)}
         if name == 'agentforge_start':
-            agent.start()
+            agent.store.set_run_paused(agent.run_id,False)
+            agent.hub.start()
             return {'queue':'running'}
         if name == 'agentforge_pause':
-            agent.pause()
+            agent.store.set_run_paused(agent.run_id,True)
             return {'queue':'paused'}
         if name == 'agentforge_stop':
-            agent.stop()
+            agent.hub.cancel_run(agent.run_id)
             return {'queue':'stopped'}
         task = agent.store.task(args['task_id'])
         if task['run_id'] != agent.run_id:
@@ -229,7 +296,7 @@ class NativeGateway:
             agent.store.record_review(task['id'],accepted=args['accepted'],rework=args['rework'])
             return {'reviewed':True}
         if name == 'agentforge_integrated':
-            agent.store.record_integration(task['id'])
+            integrate(agent,task['id'])
             return {'integrated':True}
         if name == 'agentforge_result':
             root = Path(task['worktree']).resolve() if task['worktree'] else None
@@ -246,7 +313,8 @@ class NativeGateway:
                     return {'task':task,'recovery':recovery,'error':'Could not read the worktree diff: '+redact(exc)[:300]}
                 end = offset+limit
                 return {'task':task,'diff':text[offset:end],'files':files,'truncated':end<len(text),
-                        'next_offset':end if end<len(text) else None,'recovery':recovery}
+                        'next_offset':end if end<len(text) else None,'recovery':recovery,
+                        'acceptance':acceptance_view(agent,task['id'])}
             return {'task':task,'recovery':recovery}
         raise ValueError('Unknown native tool.')
 
@@ -262,35 +330,50 @@ class NativeGateway:
                                'project':str(agent.workspace),'started_at':row['started_at'],
                                'model':row['requested_model'],
                                'tasks':agent.store.run_stages(row['id']),
-                               'active':sum(task['status'] in ('starting','running','testing') for task in tasks)})
+                               'active':sum(task['status'] in ('starting','running','testing') for task in tasks),
+                               'queued':sum(task['status'] in ('queued','retry_wait') for task in tasks),
+                               'paused':agent.run_id in agent.store.paused_runs()})
         return result
 
     def close(self, session):
         with self.lock:
-            agent = self.sessions.get(session)
-            if not agent or session in self.closing:
+            record = self.sessions.get(session)
+            if not record or session in self.closing:
                 return
             self.closing.add(session)
-        scheduler = agent._thread
-        if scheduler and scheduler.is_alive() and agent.store.get_control('queue','stopped') == 'running':
-            agent.stop_when_drained = True
-            Thread(target=self._finish, args=(session, agent, scheduler),
+            hub = _hub(record)
+            last = not any(o is not record and _hub(o) is hub and k not in self.closing for k,o in self.sessions.items())
+        scheduler = hub._thread
+        draining = (scheduler and scheduler.is_alive() and hub.store.get_control('queue','stopped') == 'running'
+                    and record.run_id not in hub.store.paused_runs())
+        if draining and last:
+            hub.stop_when_drained = True
+        elif not draining and last and scheduler and scheduler.is_alive():
+            hub.stop()
+            scheduler.join(timeout=5)
+        if draining:
+            Thread(target=self._finish, args=(session, record, hub, True),
                    name='agentforge-native-drain', daemon=True).start()
         else:
-            if scheduler and scheduler.is_alive():
-                agent.stop()
-                scheduler.join(timeout=5)
-            self._finish(session, agent)
+            self._finish(session, record, hub, False)
 
-    def _finish(self, session, agent, scheduler=None):
+    def _finish(self, session, record, hub, drain):
         try:
-            if scheduler:
-                scheduler.join()
-            agent.store.update_run(agent.run_id,'completed',ended_at=time.time())
+            while drain and any(t['status'] in ('starting','running','testing','retry_wait')
+                                for t in hub.store.tasks(1000,run_id=record.run_id)):
+                time.sleep(0.2)
+            hub.cancel_run(record.run_id)  # leftovers (e.g. queued behind an unintegrated dependency) must not run later
+            hub.store.update_run(record.run_id,'completed',ended_at=time.time())
         finally:
             with self.lock:
                 self.sessions.pop(session,None)
                 self.closing.discard(session)
+                alone = not any(_hub(o) is hub for o in self.sessions.values())
+            if alone and drain and hub._thread:
+                hub._thread.join()
+            with self.lock:
+                if not any(_hub(o) is hub for o in self.sessions.values()) and hub in self.hubs.values():
+                    self.hubs = {k:v for k,v in self.hubs.items() if v is not hub}
 
 
 class Bridge:

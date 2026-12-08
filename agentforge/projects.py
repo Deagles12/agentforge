@@ -1,0 +1,81 @@
+"""Registry of known project roots and startup recovery. Recovery only marks state; it never launches workers."""
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import threading
+from pathlib import Path
+from typing import Callable
+
+from .config import Settings
+from .db import Store
+from .policy import delegation_denied, load_global
+from .recovery import RecoveryPolicy
+from .workspace import default_path
+
+_lock = threading.Lock()
+
+
+def registry_file() -> Path:
+    return default_path()/'.agentforge'/'projects.json'
+
+
+def known() -> list[str]:
+    try:
+        data = json.loads(registry_file().read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return []
+    return [p for p in data if isinstance(p,str)] if isinstance(data,list) else []
+
+
+def register(root: Path) -> None:
+    value = str(Path(root).resolve())
+    with _lock:
+        paths = known()
+        if value in paths:
+            return
+        file = registry_file()
+        file.parent.mkdir(parents=True,exist_ok=True)
+        handle, temp = tempfile.mkstemp(dir=file.parent,prefix='projects.',suffix='.tmp')
+        try:
+            with os.fdopen(handle,'w',encoding='utf-8') as stream:
+                json.dump([*paths,value],stream)
+            os.replace(temp,file)
+        except BaseException:
+            Path(temp).unlink(missing_ok=True)
+            raise
+
+
+def recover_project(root: Path, glob: Settings) -> dict:
+    state = root/'.agentforge'/'state.sqlite3'
+    if not state.is_file():
+        raise FileNotFoundError('no AgentForge state in project')
+    store = Store(state)
+    interrupted = sum(r['state'] in ('starting','running','stopping') for r in store.runs(1000))
+    store.recover_runs()
+    max_attempts = RecoveryPolicy.from_dict(Settings.load(root/'.agentforge'/'settings.json').recovery).max_attempts
+    orphans = sum(bool(store.recover_orphan(t['id'],max_attempts)) for t in store.orphaned_attempts())
+    denied = delegation_denied(root,global_settings=glob)
+    exhausted = 0
+    if denied:
+        reason = f'fatal: permission: {denied}'
+        for task in store.tasks(1000,state='retry_wait'):
+            exhausted += store.mark_recovery_exhausted(task['id'],task['generation'],reason[:500],'auth')
+    summary = {'project':str(root),'interrupted_runs':interrupted,'orphans':orphans,'permission_exhausted':exhausted}
+    if interrupted or orphans or exhausted:
+        store.emit('system','recovery.startup',json.dumps(summary,ensure_ascii=False),level='warning')
+    return summary
+
+
+def recover_all(settings_provider: Callable[[], Settings] | None = None) -> list[dict]:
+    """One summary per known project; a failing project is reported as {'project', 'error'} and does not stop the rest."""
+    glob = (settings_provider or load_global)()
+    result = []
+    for path in known():
+        root = Path(path)
+        try:
+            result.append(recover_project(root,glob))
+        except Exception as exc:
+            result.append({'project':path,'error':f'{type(exc).__name__}: {exc}'[:300]})
+    return result

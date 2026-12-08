@@ -9,6 +9,14 @@
 
 - Review fixes: orphaned running tasks are resumed on start; failures classify only provider error/retry events; consent enforced in `runtime.service()` and read from the dashboard's settings file; `task_kind` on enqueue; `agentforge_result` diffs on a throwaway index; setup probes retry transient errors; atomic settings save; idempotency keys do not return dead tasks.
 
+## AgentForge 2.0 - stage B (store/scheduler)
+
+- Retry keeps the logical task id: the failed row is re-queued, attempt history is kept, numbering stays monotonic and the policy budget restarts; blocked dependents return to `queued`.
+- A dependency on a `code_change` task is ready only after integration (`dependency_ready` setting: `integrated` default, or `completed`); successors branch from the newest `integrated_commit` of their dependencies when reachable, else HEAD. Cross-session dependencies are rejected.
+- Per-run controls for a shared scheduler: `cancel_run`, per-run pause, round-robin claiming across runs; event-driven wakeup instead of 200 ms polling.
+- Validation: states `not_requested|passed|failed|timed_out|skipped`; allow-listed adapters `pytest:<path>` and `npm:<script>` next to unittest modules; missing runner -> `skipped`.
+- `code_change` results store `acceptance_json` (changed, untracked, `scope_violations`); scope violations warn but do not fail.
+
 ## Unreleased
 
 - Added an authenticated loopback gateway for native Codex and Claude Code MCP clients, project-scoped session binding and worker result retrieval.

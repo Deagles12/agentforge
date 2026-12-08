@@ -7,6 +7,8 @@ import uuid
 from pathlib import Path
 from contextlib import contextmanager
 
+from .validation import STATES
+
 
 TERMINAL = {'completed','failed','validation_failed','cancelled','blocked','recovery_exhausted'}
 DEAD = {'failed','recovery_exhausted','cancelled','blocked'}
@@ -54,7 +56,8 @@ class Store:
                         "owner":"TEXT NOT NULL DEFAULT 'worker'", "generation":"INTEGER NOT NULL DEFAULT 0",
                         "next_retry_at":"REAL", "recovery_started_at":"REAL", "error_category":"TEXT", "fallback_reason":"TEXT",
                         "task_kind":"TEXT NOT NULL DEFAULT 'code_change'", "idempotency_key":"TEXT",
-                        "cancel_requested":"INTEGER NOT NULL DEFAULT 0"}
+                        "cancel_requested":"INTEGER NOT NULL DEFAULT 0",
+                        "integrated_commit":"TEXT", "acceptance_json":"TEXT", "attempt_floor":"INTEGER NOT NULL DEFAULT 0"}
             for name,definition in migrations.items():
                 if name not in columns:db.execute(f"ALTER TABLE tasks ADD COLUMN {name} {definition}")
             db.execute("""CREATE TABLE IF NOT EXISTS attempts (
@@ -283,19 +286,30 @@ class Store:
                 return task_id
             if action != 'retry' or row['status'] not in {'failed','validation_failed','cancelled','blocked','recovery_exhausted'}:
                 raise ValueError('Task state does not allow this action')
-            existing = db.execute("SELECT id FROM tasks WHERE retry_of=? AND status IN ('queued','starting','running','testing','retry_wait')",
-                                  (task_id,)).fetchone()
-            if existing:
-                return existing['id']
-            new_id = uuid.uuid4().hex[:12]
-            db.execute('''INSERT INTO tasks(id,title,prompt,context,files_json,tests_json,created,updated,run_id,retry_of,task_kind)
-                          VALUES(?,?,?,?,?,?,?,?,?,?,?)''', (new_id,row['title'],row['prompt'],row['context'],
-                                                         row['files_json'],row['tests_json'],now,now,row['run_id'],task_id,
-                                                         row['task_kind']))
-            db.execute('INSERT INTO dependencies SELECT ?,depends_on FROM dependencies WHERE task_id=?',(new_id,task_id))
-            db.execute('INSERT INTO logs(task_id,at,level,message) VALUES(?,?,?,?)',
-                       (new_id,now,'INFO','Retry of ' + task_id))
-            return new_id
+            floor = db.execute('SELECT COALESCE(MAX(number),0) FROM attempts WHERE task_id=?',(task_id,)).fetchone()[0]
+            db.execute("""UPDATE tasks SET status='queued',owner='worker',error=NULL,error_category=NULL,fallback_reason=NULL,
+                next_retry_at=NULL,recovery_started_at=NULL,cancel_requested=0,attempts=0,attempt_floor=?,generation=generation+1,
+                ended_at=NULL,worker_pid=NULL,base_commit=NULL,validation_status='not_requested',reviewed=0,accepted=0,rework=0,
+                integrated_at=NULL,integrated_commit=NULL,acceptance_json=NULL,updated=? WHERE id=?""",(floor,now,task_id))
+            self._unblock_descendants(db,task_id,now)
+            db.execute('INSERT INTO logs(task_id,at,level,message) VALUES(?,?,?,?)',(task_id,now,'INFO','Retry requested'))
+            return task_id
+
+    @staticmethod
+    def _unblock_descendants(db, task_id, now):
+        below, pending = set(), [task_id]
+        while pending:
+            for row in db.execute('SELECT task_id FROM dependencies WHERE depends_on=?',(pending.pop(),)):
+                if row[0] not in below:
+                    below.add(row[0])
+                    pending.append(row[0])
+        while True:
+            ids = [r[0] for r in db.execute("""SELECT t.id FROM tasks t WHERE t.status='blocked' AND NOT EXISTS (
+                SELECT 1 FROM dependencies d JOIN tasks p ON p.id=d.depends_on WHERE d.task_id=t.id AND p.status IN
+                ('recovery_exhausted','failed','validation_failed','cancelled','blocked'))""") if r[0] in below]
+            if not ids:
+                return
+            db.executemany("UPDATE tasks SET status='queued',error=NULL,ended_at=NULL,updated=? WHERE id=?",[(now,i) for i in ids])
 
     def analytics(self, run_id=None):
         with self.connect() as db:
@@ -430,12 +444,12 @@ class Store:
         with self.connect() as db:
             return dict(db.execute('''SELECT COUNT(*) AS tasks,
                 COALESCE(SUM(validation_status='passed'),0) AS tests_passed,
-                COALESCE(SUM(validation_status='failed'),0) AS tests_failed,
+                COALESCE(SUM(validation_status IN ('failed','timed_out')),0) AS tests_failed,
                   COUNT(CASE WHEN status='completed' THEN 1 END) AS completed,
                 COALESCE(SUM(reviewed),0) AS reviewed,COALESCE(SUM(accepted),0) AS accepted,
                 COUNT(integrated_at) AS integrated FROM tasks WHERE run_id=?''',(run_id,)).fetchone())
 
-    def record_integration(self, task_id):
+    def record_integration(self, task_id, commit=None):
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
             now = time.time()
@@ -444,8 +458,10 @@ class Store:
             if not row:
                 raise ValueError('Only an accepted, completed task can be integrated')
             if row['integrated_at'] is not None:
+                if commit:
+                    db.execute('UPDATE tasks SET integrated_commit=? WHERE id=?',(commit,task_id))
                 return
-            db.execute('UPDATE tasks SET integrated_at=?,updated=? WHERE id=?',(now,now,task_id))
+            db.execute('UPDATE tasks SET integrated_at=?,integrated_commit=?,updated=? WHERE id=?',(now,commit,now,task_id))
             db.execute("""INSERT INTO events(run_id,task_id,at,source,level,type,message)
                 VALUES(?,?,?,'review','info','task.integrated','Зміни інтегровано')""",(row['run_id'],task_id,now))
 
@@ -475,8 +491,11 @@ class Store:
                 if existing and existing['status'] not in DEAD:
                     return existing['id']
             for parent in set(depends_on or []):
-                if not db.execute('SELECT 1 FROM tasks WHERE id=?',(parent,)).fetchone():
+                row = db.execute('SELECT run_id FROM tasks WHERE id=?',(parent,)).fetchone()
+                if not row:
                     raise ValueError('Unknown task dependency')
+                if row['run_id'] != run_id:
+                    raise ValueError('cross-session dependency not allowed')
             db.execute("INSERT INTO tasks(id,title,prompt,context,files_json,tests_json,created,updated,run_id,task_kind,idempotency_key) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                        (task_id,title,prompt,context[:8000],json.dumps((files or [])[:40]),json.dumps((tests or [])[:10]),now,now,run_id,task_kind,idempotency_key))
             db.executemany('INSERT INTO dependencies(task_id,depends_on) VALUES(?,?)',
@@ -504,19 +523,26 @@ class Store:
                     pending.extend(graph.get(node, ()))
             db.execute("INSERT OR IGNORE INTO dependencies(task_id,depends_on) VALUES(?,?)", (task_id, depends_on))
 
+    def _unmet(self, db) -> str:
+        """SQL predicate: a predecessor that still blocks its successor. Code changes must be integrated, not just completed."""
+        row = db.execute("SELECT value FROM control WHERE key='dependency_ready'").fetchone()
+        if row and row[0] == 'completed':
+            return "p.status!='completed'"
+        return "(p.status!='completed' OR (p.task_kind='code_change' AND p.integrated_at IS NULL))"
+
     def ready_tasks(self, limit: int) -> list[dict]:
         with self.connect() as db:
-            rows = db.execute("""
+            rows = db.execute(f"""
                 SELECT t.* FROM tasks t WHERE t.status='queued'
                 AND NOT EXISTS (
                     SELECT 1 FROM dependencies d JOIN tasks p ON p.id=d.depends_on
-                    WHERE d.task_id=t.id AND p.status!='completed'
+                    WHERE d.task_id=t.id AND {self._unmet(db)}
                 ) ORDER BY t.created LIMIT ?
             """, (limit,)).fetchall()
             return [dict(r) for r in rows]
 
     def claim_ready_tasks(self, max_workers: int, run_id=None, *, available=None) -> list[dict]:
-        """Atomically claim queued tasks so GUI and MCP schedulers share one limit."""
+        """Atomically claim queued tasks so GUI and MCP schedulers share one limit; runs take turns, paused runs wait."""
         maximum = max(1, min(5, int(max_workers)))
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -529,17 +555,58 @@ class Store:
                 slots = min(slots, available)
             if slots <= 0:
                 return []
-            rows = db.execute("""
+            paused = self._paused(db)
+            candidates = db.execute(f"""
                 SELECT t.* FROM tasks t WHERE t.status='queued' AND (? IS NULL OR run_id=?)
                 AND NOT EXISTS (
                     SELECT 1 FROM dependencies d JOIN tasks p ON p.id=d.depends_on
-                    WHERE d.task_id=t.id AND p.status!='completed'
-                ) ORDER BY t.created LIMIT ?
-            """, (run_id,run_id,slots)).fetchall()
+                    WHERE d.task_id=t.id AND {self._unmet(db)}
+                ) ORDER BY t.created,t.id
+            """, (run_id,run_id)).fetchall()
+            per_run: dict = {}
+            for row in candidates:
+                if row['run_id'] not in paused:
+                    per_run.setdefault(row['run_id'],[]).append(row)
+            rows = []
+            while len(rows) < slots and per_run:
+                for key in sorted(per_run,key=lambda k:per_run[k][0]['created']):
+                    if len(rows) < slots:
+                        rows.append(per_run[key].pop(0))
+                    if not per_run[key]:
+                        del per_run[key]
             for row in rows:
                 now=time.time()
                 db.execute("UPDATE tasks SET status='starting',started_at=?,updated=? WHERE id=? AND status='queued'", (now,now,row['id']))
             return [dict(r) for r in rows]
+
+    @staticmethod
+    def _paused(db) -> set:
+        row = db.execute("SELECT value FROM control WHERE key='paused_runs'").fetchone()
+        return set(json.loads(row[0])) if row else set()
+
+    def paused_runs(self) -> set:
+        with self.connect() as db:
+            return self._paused(db)
+
+    def set_run_paused(self, run_id: str, paused: bool) -> None:
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            runs = self._paused(db)
+            runs.add(run_id) if paused else runs.discard(run_id)
+            db.execute("INSERT INTO control(key,value) VALUES('paused_runs',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                       (json.dumps(sorted(runs)),))
+
+    def cancel_run_tasks(self, run_id: str) -> list[str]:
+        """Cancel one run's waiting tasks and flag its live ones; other runs are untouched."""
+        now = time.time()
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            waiting = [r[0] for r in db.execute("SELECT id FROM tasks WHERE run_id=? AND status IN ('queued','retry_wait','blocked')",(run_id,))]
+            live = [r[0] for r in db.execute("SELECT id FROM tasks WHERE run_id=? AND status IN ('starting','running','testing')",(run_id,))]
+            db.executemany("""UPDATE tasks SET cancel_requested=1,status='cancelled',ended_at=?,next_retry_at=NULL,
+                owner='worker',fallback_reason=NULL,updated=? WHERE id=?""",[(now,now,i) for i in waiting])
+            db.executemany("UPDATE tasks SET cancel_requested=1,updated=? WHERE id=?",[(now,i) for i in live])
+        return waiting+live
 
     def update_task(self, task_id: str, *, generation=None, force=False, **fields) -> bool:
         allowed = {"status","model","worktree","attempts","error","input_tokens","output_tokens","cost_usd","cached_input_tokens","worker_pid","base_commit",
@@ -582,7 +649,8 @@ class Store:
             db.execute("""UPDATE tasks SET generation=generation+1,attempts=attempts+1,status='starting',model=?,next_retry_at=NULL,
                 worktree=COALESCE(?,worktree),base_commit=COALESCE(?,base_commit),started_at=COALESCE(started_at,?),updated=? WHERE id=?""",
                        (model,worktree,base_commit,now,now,task_id))
-            number,generation,run_id = db.execute("SELECT attempts,generation,run_id FROM tasks WHERE id=?",(task_id,)).fetchone()
+            generation,run_id = db.execute("SELECT generation,run_id FROM tasks WHERE id=?",(task_id,)).fetchone()
+            number = db.execute("SELECT COALESCE(MAX(number),0)+1 FROM attempts WHERE task_id=?",(task_id,)).fetchone()[0]
             db.execute("""INSERT INTO attempts(id,task_id,number,generation,model,harness,slot,started_at,heartbeat_at,worktree,base_commit)
                 VALUES(?,?,?,?,?,?,?,?,?,?,?)""",(attempt_id,task_id,number,generation,model,harness,slot,now,now,worktree,base_commit))
             db.execute("""INSERT INTO events(run_id,task_id,at,source,level,type,message)
@@ -698,6 +766,13 @@ class Store:
                            (f"Dependency {row['depends_on']} {row['status']}",now,now,row['id']))
             count += len(rows)
 
+    def record_acceptance(self, task_id: str, acceptance: dict) -> None:
+        with self.connect() as db:
+            db.execute("UPDATE tasks SET acceptance_json=?,updated=? WHERE id=?",(json.dumps(acceptance),time.time(),task_id))
+
+    def acceptance(self, task_id: str) -> dict:
+        return json.loads(self.task(task_id)['acceptance_json'] or '{}')
+
     def record_review(self, task_id: str, *, accepted: bool, rework: bool) -> None:
         with self.connect() as db:
             cursor=db.execute("UPDATE tasks SET reviewed=1,accepted=?,rework=?,updated=? WHERE id=?",
@@ -705,7 +780,7 @@ class Store:
             if not cursor.rowcount:raise ValueError("Unknown task id")
 
     def record_validation(self, task_id: str, status: str) -> None:
-        if status not in {"passed","failed","not_requested"}:raise ValueError("Invalid validation status")
+        if status not in STATES:raise ValueError("Invalid validation status")
         with self.connect() as db:
             db.execute("UPDATE tasks SET validation_status=?,updated=? WHERE id=?",(status,time.time(),task_id))
 

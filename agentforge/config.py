@@ -31,8 +31,11 @@ class Settings:
     worker_names: tuple[str, ...] = ()
     worker_roles: tuple[str, ...] = ()
     recovery: dict | None = None
+    dependency_ready: str = 'integrated'
 
     def __post_init__(self):
+        if self.dependency_ready not in ('integrated','completed'):
+            raise ValueError("dependency_ready must be 'integrated' or 'completed'")
         self.max_workers = max(1, min(5, int(self.max_workers)))
         self.retries = max(0, min(2, int(self.retries)))
         RecoveryPolicy.from_dict(self.recovery)

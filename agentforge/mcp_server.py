@@ -8,7 +8,7 @@ import threading
 from pathlib import Path
 
 from .config import is_worker_process
-from .native import status_view, wait_tasks
+from .native import integrate, status_view, wait_tasks
 from .policy import delegation_denied
 from .credentials import redact
 from .providers import discover_models
@@ -29,7 +29,7 @@ TOOLS = [
     {"name":"agentforge_stop","description":"Stop the AgentForge queue scheduler.","inputSchema":{"type":"object","properties":{}}},
     {"name":"agentforge_logs","description":"Read recent worker log lines.","inputSchema":{"type":"object","properties":{"task_id":{"type":"string"}}}},
     {"name":"agentforge_review","description":"Record Codex's actual review outcome for a completed worker; builds measured model acceptance/rework statistics.","inputSchema":{"type":"object","properties":{"task_id":{"type":"string"},"accepted":{"type":"boolean"},"rework":{"type":"boolean"}},"required":["task_id","accepted","rework"]}},
-    {"name":"agentforge_integrated","description":"Record that Codex has applied a reviewed and accepted worker result to the target workspace.","inputSchema":{"type":"object","properties":{"task_id":{"type":"string"}},"required":["task_id"]}},
+    {"name":"agentforge_integrated","description":"Record that Codex has applied a reviewed and accepted worker result to the target workspace. Verified: every file the worker changed must match the working tree, otherwise it fails with the paths not integrated yet.","inputSchema":{"type":"object","properties":{"task_id":{"type":"string"}},"required":["task_id"]}},
 ]
 
 
@@ -87,7 +87,7 @@ class Server:
             svc=service();svc.store.record_review(args["task_id"],accepted=args["accepted"],rework=args["rework"])
             return {"model_performance":svc.store.model_stats()}
         if name == 'agentforge_integrated':
-            service().store.record_integration(args['task_id'])
+            integrate(service(),args['task_id'])
             return {'integrated':True}
         raise ValueError("Unknown AgentForge tool")
 

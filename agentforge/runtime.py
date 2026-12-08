@@ -8,6 +8,7 @@ from .config import Settings, validate_workspace
 from .db import Store
 from .orchestrator import AgentForge
 from .policy import revalidate
+from .projects import register
 
 
 def app_home() -> Path:
@@ -24,6 +25,7 @@ def set_project(path: str | Path) -> Path:
     fixed = os.environ.get("AGENTFORGE_PROJECT")
     if fixed and root != validate_workspace(Path(fixed)):
         raise ValueError("This session is locked to its selected Git project.")
+    register(root)
     if fixed:
         return root
     app_home().mkdir(parents=True, exist_ok=True)

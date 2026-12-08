@@ -33,3 +33,9 @@ python -m agentforge.cli project-consent D:\git\my-project revoke
 - Бери задачу собі лише при `recovery_exhausted` з `fallback_allowed: true` (причина в `fallback_reason`), при Direct/відсутній згоді або фатальних `auth`/`config_fatal` (скажи користувачу, не повторюй).
 - `agentforge_cancel_task` скасовує задачу; `agentforge_enqueue` приймає `idempotency_key`; `agentforge_result` має `offset`/`limit` і показує нові файли.
 - Реєстр охолодження лише в пам’яті сервісу й губиться при перезапуску.
+
+## Кілька чатів в одному проєкті
+
+Чати одного проєкту ділять один планувальник і ліміт воркерів (`max_workers`); кожен чат має власний run. `agentforge_pause` ставить на паузу лише задачі вашого чату, `agentforge_stop` скасовує лише їх. Планувальник зупиняється, коли закривається останній чат проєкту й черга спорожніла. Залежна задача стартує лише після `agentforge_integrated` для попередньої. `agentforge_integrated` перевіряє робоче дерево: кожен файл із `acceptance` (changed/untracked) має збігатися з копією у worktree (CRLF/LF ігноруються), інакше помилка зі списком файлів. `agentforge_result` повертає `acceptance`.
+
+Відомі проєкти зберігаються в `workspace/.agentforge/projects.json`. Під час старту сервіс лише позначає стан: перерваний run скасовує свої задачі, осиротілі `starting/running/testing` переходять у `retry_wait`, а без згоди на делегування — у `recovery_exhausted` (`fatal: permission`). Воркери при цьому не запускаються; відновлення робить звичайний `agentforge_start`.
