@@ -138,8 +138,10 @@ function controls() {
     $(id).disabled = pending || active();
   }
   $('start').disabled = pending || active() || coordinator==='openrouter';
-  $('start').title = coordinator==='openrouter' ? 'OpenRouter запускається окремо: '+openrouterCommand : '';
+  $('start').title = coordinator==='openrouter' ? 'OpenRouter: скористайся кнопкою запуску чату в панелі стану' : '';
   $('tp-launch').hidden = coordinator!=='openrouter';
+  $('launch-chat').disabled = pending || !connected || !setup?.chat_launch;
+  $('launch-chat').title = setup?.chat_launch ? '' : 'Автозапуск доступний на Windows. Скопіюй команду.';
   renderTopPanel();
   $('stop').disabled = pending || !connected || !(active() || status?.local_scheduler) || status.run.state === 'stopping';
   $('pause').disabled = pending || !connected || !(active() || status?.local_scheduler);
@@ -486,6 +488,14 @@ $('stop').onclick = sessionOperation(async () => {
   catch (error) { feedback(error.message,'bad'); throw error; }
 });
 $('pause').onclick = sessionOperation(() => api('run/queue',{action:status.queue==='paused'?'resume':'pause'}));
+$('launch-chat').onclick = action(async () => {
+  await api('openrouter/launch',{});
+  notice('Чат OpenRouter відкрито в окремому вікні консолі.');
+});
+$('copy-command').onclick = action(async () => {
+  await navigator.clipboard.writeText(openrouterCommand);
+  notice('Команду скопійовано. Виконай її в папці проєкту.');
+});
 $('open-workspace').onclick = action(() => api('workspace/open',{}));
 $('diagnostics').onclick = action(async () => {
   $('diagnostics').disabled = true;

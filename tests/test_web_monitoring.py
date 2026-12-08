@@ -13,6 +13,7 @@ from agentforge.config import Settings
 from agentforge.db import Store
 from agentforge.web import Dashboard, handler
 from agentforge.workspace import prepare_workspace
+from tests.web_auth import auth, stream
 
 
 class MonitoringBase(unittest.TestCase):
@@ -44,7 +45,7 @@ class MonitoringBase(unittest.TestCase):
     def request(self, method, path, body=None, headers=None):
         conn = HTTPConnection('127.0.0.1', self.server.server_port, timeout=5)
         try:
-            conn.request(method, path, body=body, headers=headers or {})
+            conn.request(method, path, body=body, headers=auth(self.dashboard, headers))
             response = conn.getresponse()
             return response.status, response.read()
         finally:
@@ -250,7 +251,7 @@ class ActionTests(MonitoringBase):
 class StreamTests(MonitoringBase):
     def open(self, path, **headers):
         conn = HTTPConnection('127.0.0.1', self.server.server_port, timeout=5)
-        conn.request('GET', path, headers=headers)
+        conn.request('GET', stream(self.dashboard, path) if path.startswith('/api/stream') else path, headers=auth(self.dashboard, headers))
         response = conn.getresponse()
         self.assertEqual(response.status, 200)
         self.addCleanup(conn.close)

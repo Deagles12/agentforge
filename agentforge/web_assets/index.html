@@ -3,6 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="agentforge-token" content="__AF_TOKEN__">
+<meta name="agentforge-stream" content="__AF_STREAM__">
 <title>AgentForge</title>
 <link rel="stylesheet" href="/app.css">
 <script type="module" src="/js/app.js"></script>
@@ -34,10 +36,16 @@
       <button id="pause" disabled>Пауза черги</button>
     </div>
     <ol id="tp-slots" class="slot-chips" aria-label="Слоти воркерів"></ol>
-    <p id="tp-launch" hidden>Запуск OpenRouter окремо: у папці проєкту виконай <code>python -m agentforge.cli openrouter-chat</code></p>
+    <div id="tp-launch" class="row launch" hidden>
+      <button id="launch-chat" class="primary" type="button">Запустити чат OpenRouter</button>
+      <code id="launch-command">python -m agentforge.cli openrouter-chat</code>
+      <button id="copy-command" type="button">Копіювати команду</button>
+    </div>
   </section>
   <section id="swarm-config" class="panel" aria-label="Конфігурація рою">
-    <div class="heading swarm-heading"><h1>Конфігурація рою</h1><div class="row">
+   <details id="swarm-details">
+    <summary>Конфігурація рою: координатор, воркери, профілі</summary>
+    <div class="heading swarm-heading"><div class="row">
       <button id="save-settings" class="apply-swarm" type="button"><span data-icon="check"></span>Застосувати</button>
     </div></div>
     <div class="swarm-coordinator">
@@ -63,7 +71,7 @@
       <legend>OpenRouter</legend>
       <label>Модель координатора <select id="openrouter-model"></select></label>
       <small id="openrouter-coordinator-status" role="status"></small>
-      <small>Безкоштовні моделі з інструментами. Після збереження відкрий чат командою <code>python -m agentforge.cli openrouter-chat</code> у папці проєкту.</small>
+      <small>Безкоштовні моделі з інструментами. Чат запускається кнопкою в панелі стану.</small>
     </fieldset>
     </div>
     <div class="heading worker-toolbar"><h2>Воркери <small id="worker-count"></small></h2><div class="row">
@@ -74,14 +82,12 @@
     <small id="catalog-status" role="status"></small>
     <label id="anthropic-consent" hidden><input id="anthropic-approved" type="checkbox"> <span id="anthropic-consent-text"></span></label>
     <p id="swarm-feedback" role="status" hidden></p>
-    <details>
-      <summary>Профілі</summary>
-      <div class="row">
-        <select id="swarm-profile" aria-label="Збережений профіль"><option value="">Оберіть профіль</option></select>
-        <input id="profile-name" maxlength="60" aria-label="Назва нового профілю" placeholder="Назва профілю">
-        <button id="save-profile" type="button">Запам’ятати профіль</button>
-      </div>
-    </details>
+    <div class="row">
+      <select id="swarm-profile" aria-label="Збережений профіль"><option value="">Профіль: оберіть</option></select>
+      <input id="profile-name" maxlength="60" aria-label="Назва нового профілю" placeholder="Назва профілю">
+      <button id="save-profile" type="button">Запам’ятати профіль</button>
+    </div>
+   </details>
   </section>
   <p id="notice" role="status" hidden></p>
   <form id="compose" class="panel compose-body">

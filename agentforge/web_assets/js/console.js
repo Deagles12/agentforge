@@ -1,4 +1,4 @@
-import {$, action, api, element, projectQuery} from './api.js';
+import {$, action, api, element, projectQuery, streamTicket} from './api.js';
 
 let rows = [];
 let last = 0;
@@ -75,7 +75,7 @@ export async function connectEvents(onUpdate, onConnection) {
   let retry;
   const connect = () => {
     connection?.close();
-    const query = ['after=' + last, projectQuery()].filter(Boolean).join('&');
+    const query = ['after=' + last, 'token=' + streamTicket, projectQuery()].filter(Boolean).join('&');
     connection = new EventSource('/api/stream?' + query);
     connection.onmessage = event => {
       ingest([JSON.parse(event.data)]);

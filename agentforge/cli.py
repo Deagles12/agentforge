@@ -26,6 +26,9 @@ def main():
     consent = sub.add_parser('project-consent',help='Set free OpenRouter worker consent for one Git project')
     consent.add_argument('project',type=Path)
     consent.add_argument('choice',choices=('allow','revoke'))
+    clean = sub.add_parser('cleanup-worktrees',help='List (or with --apply remove) finished, clean AgentForge worktrees and branches')
+    clean.add_argument('repo',type=Path)
+    clean.add_argument('--apply',action='store_true',help='Actually remove; the default is a dry run')
     web=sub.add_parser("web",help="Open the local browser dashboard")
     web.add_argument("--project",type=Path); web.add_argument("--port",type=int,default=8765)
     web.add_argument("--no-open",action="store_true")
@@ -52,6 +55,21 @@ def main():
         settings.openrouter_consent = args.choice=='allow'
         settings.save(root/'.agentforge'/'settings.json')
         print(f'Free OpenRouter worker consent {args.choice}: {root}')
+        return
+    if args.command=='cleanup-worktrees':
+        # Local-only: touches nothing but this repo's own agentforge/* worktrees, so no OpenRouter consent is involved.
+        try:
+            report = service(args.repo).cleanup_worktrees(dry_run=not args.apply)
+        except (OSError,ValueError,SubprocessError) as exc:
+            raise SystemExit(str(exc)) from exc
+        results = report['results']
+        print(f'Would remove ({len(results)}), dry run, add --apply to remove:' if report['dry_run'] else f'Removal results ({len(results)}):')
+        for row in results:
+            error = '; '.join(row.get('errors') or ())
+            print(f"  {'!' if error else '-'} {row['name']}: {error or row['reason']}")
+        print(f'Kept: {len(report["keep"])}')
+        for row in report['keep']:
+            print(f"  = {row['name']}: {row['reason']}")
         return
     if args.command=="gui":
         from .gui import main as gui_main

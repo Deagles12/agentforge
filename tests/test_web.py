@@ -12,6 +12,7 @@ from agentforge.web import Dashboard, handler
 from agentforge.db import Store
 from agentforge.config import Settings
 from agentforge.workspace import prepare_workspace
+from tests.web_auth import auth, stream as stream_path
 
 
 class ObservedServer(ThreadingHTTPServer):
@@ -185,7 +186,7 @@ class WebTests(unittest.TestCase):
     def request(self, method, path, body=None, **headers):
         conn = HTTPConnection("127.0.0.1", self.server.server_port, timeout=3)
         try:
-            conn.request(method, path, body=body, headers=headers)
+            conn.request(method, path, body=body, headers=auth(self.dashboard, headers))
             response = conn.getresponse()
             return response.status, response.read()
         finally:
@@ -211,6 +212,7 @@ class WebTests(unittest.TestCase):
             with self.subTest(write=write):
                 request = object.__new__(handler(self.dashboard))
                 request.path = '/api/status'
+                request.headers = auth(self.dashboard)
                 request.origin_allowed = Mock(return_value=True)
                 request.send_response = Mock()
                 request.send_header = Mock()
@@ -269,7 +271,7 @@ class WebTests(unittest.TestCase):
             cursor = store.event_cursor()
             client = HTTPConnection('127.0.0.1',self.server.server_port,timeout=3)
             try:
-                client.request('GET',f'/api/stream?after={cursor}')
+                client.request('GET',stream_path(self.dashboard,f'/api/stream?after={cursor}'),headers=auth(self.dashboard))
                 stream = client.getresponse()
                 self.assertEqual(stream.status,200)
                 for _ in range(3):
@@ -373,7 +375,7 @@ class WebTests(unittest.TestCase):
             store.emit('mcp','mcp.tool','Replay me',run_id=first)
             conn = HTTPConnection('127.0.0.1',self.server.server_port,timeout=3)
             try:
-                conn.request('GET','/api/stream?after=0',headers={'Last-Event-ID':str(earlier)})
+                conn.request('GET',stream_path(self.dashboard,'/api/stream?after=0'),headers=auth(self.dashboard,{'Last-Event-ID':str(earlier)}))
                 response = conn.getresponse()
                 self.assertEqual(response.status,200)
                 self.assertEqual(response.getheader('Content-Type'),'text/event-stream; charset=utf-8')

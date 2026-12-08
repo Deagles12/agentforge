@@ -20,8 +20,11 @@ export function setProject(root) {
   try { localStorage.setItem('agentforge.project', project); } catch {}
 }
 export const projectQuery = () => project ? 'project=' + encodeURIComponent(project) : '';
+const meta = name => document.querySelector(`meta[name="agentforge-${name}"]`)?.content || '';
+const token = meta('token');
+export const streamTicket = meta('stream');
 export async function api(path, data) {
-  const options = data === undefined ? {} : {
+  const options = data === undefined ? {headers: {'X-AgentForge-Token': token}} : {
     method: 'POST',
     headers: {'X-AgentForge': 'dashboard', 'Content-Type': 'application/json'},
     // mutating routes act on the default workspace unless the body names the project

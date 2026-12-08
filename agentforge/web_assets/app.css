@@ -378,7 +378,9 @@ main[data-view=overview] #swarm-config { border-top: 2px solid #54c28c; padding:
 .slot-chips { list-style: none; display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 0; padding: 0; }
 .slot-chip { border: 1px solid var(--line); border-radius: 5px; padding: 2px 8px; font-size: 12px; overflow-wrap: anywhere; }
 .slot-chip[data-off=true] { color: var(--muted); border-style: dashed; }
-#tp-launch { margin: 6px 0 0; color: var(--warn); }
+#tp-launch { margin: 6px 0 0; align-items: center; }
+#tp-launch code { overflow-wrap: anywhere; }
+#swarm-details > summary { font-weight: 600; font-size: 14px; color: var(--text); }
 #project-select { max-width: 220px; }
 .attempts-table { width: 100%; border-collapse: collapse; font-size: 12px; }
 .attempts-table th,.attempts-table td { text-align: left; padding: 3px 6px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }

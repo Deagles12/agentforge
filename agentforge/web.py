@@ -1,6 +1,7 @@
 """Loopback-only operations panel for the existing AgentForge queue."""
 from __future__ import annotations
 
+import hmac
 import json
 import os
 import re
@@ -28,6 +29,7 @@ import secrets
 from .native import NativeGateway, token_file
 from .projects import known, recover_all, scheduler_lease
 from .recovery import RecoveryPolicy
+from .policy import delegation_denied
 from .adapters import _REGISTRY as HARNESSES
 from .config import Settings, worker_limits
 from .isolation import ISOLATION_MODES
@@ -114,10 +116,14 @@ class Dashboard:
             self.agent.openrouter_only = True
         self.run = Run(self.agent.store if self.agent else None)
         self.stream_slots = BoundedSemaphore(8)
+        self.chats = {}
         self.workspace_error = ""
         self.fixed_workspace = False
         self.native = NativeGateway(self)
         self.native_token = None
+        # Per-process secret for every /api GET; served only inside index.html (same-origin pages can read it, other origins cannot).
+        self.web_token = secrets.token_urlsafe(32)
+        self.stream_token = hmac.new(self.web_token.encode(), b'stream', 'sha256').hexdigest()
         self.stores = OrderedDict()
         self.stores_lock = Lock()
 
@@ -142,6 +148,7 @@ class Dashboard:
                 'worker_isolation':settings.worker_isolation if settings else 'best_effort',
                 'native_mode':settings.native_mode if settings else 'auto',
                 'access_directories':settings.access_directories if settings else (),
+                'chat_launch':os.name=='nt',
                 "git_installed":bool(shutil.which('git')),
                 "codex_installed": bool(shutil.which("codex")), "opencode_installed": bool(shutil.which("opencode")),
                 'claude_installed':bool(shutil.which('claude.exe') or shutil.which('claude')),
@@ -341,6 +348,28 @@ class Dashboard:
             directories = access_directories(self.agent.settings.access_mode,self.agent.settings.access_directories)
             options = replace(options or CoordinatorOptions(),directories=directories)
             self.run.start(str(self.project),task,coordinator,options)
+
+    def launch_openrouter_chat(self, project, port):
+        """Open `agentforge.cli openrouter-chat` in its own console. The key is read by that process from the credential
+        store: never put it on argv or in the environment here."""
+        if os.name != 'nt':
+            raise ValueError('Автозапуск доступний на Windows. Виконай: python -m agentforge.cli openrouter-chat')
+        ctx = self.ctx(project)  # raises UnknownProject unless the root is in the registry
+        denied = delegation_denied(ctx.root)
+        if denied:
+            raise ValueError(denied)
+        settings = ctx.agent.settings if ctx.agent else Settings.load(ctx.root/'.agentforge'/'settings.json')
+        if not (settings.openrouter_model or (self.agent and self.agent.settings.openrouter_model)):
+            raise ValueError('Обери модель координатора OpenRouter й застосуй налаштування.')
+        if not read_key():
+            raise ValueError('Збережи ключ OpenRouter у налаштуваннях.')
+        key = norm(ctx.root)
+        with self.control_lock:
+            if (old := self.chats.get(key)) and old.poll() is None:
+                raise ValueError('Чат OpenRouter для цього проєкту вже відкрито.')
+            self.chats[key] = subprocess.Popen(
+                [sys.executable,'-m','agentforge.cli','openrouter-chat','--project',str(ctx.root),'--port',str(port)],
+                cwd=Path(__file__).resolve().parents[1],creationflags=subprocess.CREATE_NEW_CONSOLE)
 
     def task_action(self, task_id, action, project=None):
         ctx = self.ctx(project)
@@ -564,7 +593,7 @@ def handler(dashboard: Dashboard):
             path = self.path.partition('?')[0]
             routes = {'projects','status','setup','diagnostics','stream','events','tasks','task','overview','usage','history','model-catalog',
                       'coordinator-usage','runs','logs','run','run/stop','run/queue','key','settings',
-                      'claude/account','claude/models','task/action','task/open','workspace/open','start','pause','stop'}
+                      'claude/account','claude/models','openrouter/launch','task/action','task/open','workspace/open','start','pause','stop'}
             trace('http.response',method=self.command if self.command in ('GET','POST') else 'other',
                   path=path if path in STATIC or path.removeprefix('/api/') in routes else '(other)',
                   status=code,ms=round((time.monotonic()-getattr(self,'request_started',time.monotonic()))*1000))
@@ -576,6 +605,13 @@ def handler(dashboard: Dashboard):
                 self.headers.get("Origin") is None or self.headers["Origin"] ==
                 "http://" + self.headers["Host"]
             )
+
+        def token_ok(self, url, params) -> bool:
+            # EventSource cannot set headers, so /api/stream also takes a derived ticket (useless on other routes) in the query.
+            ok = secrets.compare_digest((self.headers.get('X-AgentForge-Token') or '').encode(), dashboard.web_token.encode())
+            if url.path == '/api/stream':
+                ok |= secrets.compare_digest((params.get('token') or [''])[0].encode(), dashboard.stream_token.encode())
+            return ok
 
         def respond(self, status: int, body: bytes, kind: str) -> None:
             self.send_response(status)
@@ -632,6 +668,9 @@ def handler(dashboard: Dashboard):
             url = urlsplit(self.path)
             params = parse_qs(url.query)
             value = lambda key, default=None: params.get(key,[default])[0]
+            if url.path.startswith('/api/') and not self.token_ok(url, params):
+                self.json(401, {'error': 'Dashboard token required.'})
+                return
             project = value('project')
             try:
                 if url.path == '/api/projects':
@@ -725,7 +764,10 @@ def handler(dashboard: Dashboard):
                         self.json(200,store.analytics(run_id))
                 elif url.path in STATIC:
                     file, kind = STATIC[url.path]
-                    self.respond(200, (ASSETS / file).read_bytes(), kind + "; charset=utf-8")
+                    body = (ASSETS / file).read_bytes()
+                    if url.path == '/':
+                        body = body.replace(b'__AF_TOKEN__', dashboard.web_token.encode()).replace(b'__AF_STREAM__', dashboard.stream_token.encode())
+                    self.respond(200, body, kind + "; charset=utf-8")
                 else:
                     self.json(404, {"error": "Not found."})
             except UnknownProject:
@@ -758,7 +800,7 @@ def handler(dashboard: Dashboard):
             if not self.origin_allowed() or self.headers.get("X-AgentForge") != "dashboard":
                 self.json(403, {"error": "Local dashboard requests only."})
                 return
-            if self.path in {"/api/key", "/api/run", "/api/run/stop", "/api/workspace/open", '/api/task/action', '/api/run/queue','/api/settings','/api/task/open','/api/claude/models','/api/task'}:
+            if self.path in {"/api/key", "/api/run", "/api/run/stop", "/api/workspace/open", '/api/task/action', '/api/run/queue','/api/settings','/api/task/open','/api/claude/models','/api/task','/api/openrouter/launch'}:
                 if self.headers.get("Origin") != "http://" + self.headers["Host"]:
                     self.json(403, {"error": "Local dashboard origin required."})
                     return
@@ -791,6 +833,8 @@ def handler(dashboard: Dashboard):
                             raise ValueError('Встанови ANTHROPIC_API_KEY у середовищі AgentForge.')
                         self.json(200,COORDINATORS['claude'].discover_models(key))
                         return
+                    elif self.path == '/api/openrouter/launch':
+                        dashboard.launch_openrouter_chat(data.get('project'),self.server.server_port)
                     elif self.path == '/api/task/open':
                         root = dashboard.task_worktree(dashboard.agent.store.task(data.get('id'))) if dashboard.agent else None
                         if not root or os.name != 'nt':
