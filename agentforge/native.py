@@ -20,7 +20,13 @@ from .db import TERMINAL
 from .policy import delegation_denied, load_global
 from .projects import register
 from .providers import discover_models
-from .routing import rank_models, recommend_route
+from .model_catalog import fetch_openrouter_catalog, verify_models
+from .routing import rank_models, recommend_route, route_args
+
+
+def _eligible(row):
+    info = row['verified']
+    return bool(info.get('unknown') or (info['free'] and info['tools']))
 from .runtime import project_settings, service
 from .workspace import default_path
 
@@ -214,13 +220,21 @@ class NativeGateway:
     def _global(self):
         return getattr(self.dashboard.agent,'settings',None) or load_global()
 
+    @staticmethod
+    def _ranked(agent, models, kind=None):
+        ranked = rank_models([model for model in models if model.provider=='openrouter'],agent.store.model_stats(),
+                             kind=kind,cooldowns=agent.cooldowns)
+        verified = verify_models([row['id'] for row in ranked],fetch_openrouter_catalog())
+        for row in ranked:
+            row['verified'] = verified[row['id']]
+        return ranked
+
     def _call(self, agent, name, args):
         glob = self._global()
         mode = glob.native_mode
         denied = delegation_denied(agent.workspace,global_settings=glob)
         if name == 'agentforge_recommend':
-            route = recommend_route(args['prompt'],independent=args.get('independent',False),
-                                    complexity=args.get('complexity'),risk=args.get('risk'))
+            route = recommend_route(args['prompt'],**route_args(args))
             if denied:
                 return {'route':'script' if route['route']=='script' else 'codex','reason':denied}
             cooldowns = agent.cooldowns.snapshot()
@@ -237,17 +251,15 @@ class NativeGateway:
                             'reason':'All free OpenRouter models are cooling down after rate limits; use local subagents.'}
             if route['route']!='trial':
                 return {**route,**extra}
-            ranked = rank_models([model for model in models if model.provider=='openrouter'],agent.store.model_stats())
+            ranked = [row for row in self._ranked(agent,models,args.get('task_kind')) if _eligible(row)]
             if not ranked:
-                return {'route':'codex','reason':'No free OpenRouter models discovered.',**extra}
+                return {'route':'codex','reason':'No verified free tool-capable OpenRouter models discovered.',**extra}
             best = ranked[0]
-            candidate = recommend_route(args['prompt'],independent=args.get('independent',False),
-                complexity=args.get('complexity'),risk=args.get('risk'),
-                accepted_rate=best['accepted_rate'],samples=best['reviewed'])
-            return {**candidate,'mode':mode,**extra}
+            candidate = recommend_route(args['prompt'],accepted_rate=best['accepted_rate'],samples=best['reviewed'],**route_args(args))
+            return {**candidate,'mode':mode,'model':best['id'],'verified':best['verified'],**extra}
         if name == 'agentforge_models':
             models,error = discover_models()
-            return {'models':rank_models([model for model in models if model.provider=='openrouter'],agent.store.model_stats()),'error':error}
+            return {'models':self._ranked(agent,models,args.get('task_kind')),'error':error}
         if name in ('agentforge_enqueue','agentforge_start') and denied:
             raise ValueError(denied)
         if name == 'agentforge_enqueue':

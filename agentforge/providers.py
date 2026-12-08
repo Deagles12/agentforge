@@ -3,6 +3,7 @@ from __future__ import annotations
 import shutil
 import subprocess
 import os
+import threading
 import time
 from pathlib import Path
 from dataclasses import dataclass
@@ -47,18 +48,33 @@ def resolve_opencode(command: str, path: str | None = None) -> str:
     return executable
 
 
-def discover_models(command: str = "opencode", timeout: int = 20) -> tuple[list[Model], str | None]:
+CATALOG_TTL = 300.0
+_catalog_lock = threading.Lock()  # held across the subprocess so concurrent callers share one `opencode models` call
+_catalog_cache: dict[tuple, tuple[float, list[Model]]] = {}
+_flags_lock = threading.Lock()
+_flags_cache: dict[tuple, list[str]] = {}
+
+
+def _signature(path: str) -> tuple[str, int, int]:
+    try:
+        info = os.stat(path)
+        return path, info.st_mtime_ns, info.st_size
+    except OSError:
+        return path, 0, 0
+
+
+def invalidate_catalog() -> None:
+    with _catalog_lock:
+        _catalog_cache.clear()
+
+
+def _run_catalog(executable: str, env: dict, timeout: int) -> tuple[list[Model], str | None]:
     started = time.monotonic()
     trace('opencode.catalog.start',timeout=timeout)
     try:
-        env = worker_environment()
-        key = read_key()
-        if key:
-            env["OPENROUTER_API_KEY"] = key
-        executable = resolve_opencode(command, env.get("PATH"))
         result = subprocess.run([executable, "models"], capture_output=True, encoding="utf-8",
                                 errors="replace", timeout=timeout, env=env)
-    except (OSError, subprocess.TimeoutExpired, CredentialError) as exc:
+    except (OSError, subprocess.TimeoutExpired) as exc:
         trace('opencode.catalog.failed',error=type(exc).__name__,ms=round((time.monotonic()-started)*1000))
         return [], redact(exc)
     models = parse_opencode_models(result.stdout)
@@ -67,6 +83,39 @@ def discover_models(command: str = "opencode", timeout: int = 20) -> tuple[list[
     error = redact(result.stderr.strip() or f"OpenCode exited with status {result.returncode}") if result.returncode else None
     trace('opencode.catalog.result',exit_code=result.returncode,models=len(models),ms=round((time.monotonic()-started)*1000))
     return models, error
+
+
+def discover_models(command: str = "opencode", timeout: int = 20, *, force: bool = False) -> tuple[list[Model], str | None]:
+    try:
+        env = worker_environment()
+        key = read_key()
+        if key:
+            env["OPENROUTER_API_KEY"] = key
+        executable = resolve_opencode(command, env.get("PATH"))
+    except (OSError, CredentialError) as exc:
+        return [], redact(exc)
+    cache_key = (*_signature(executable), bool(key), os.environ.get("AGENTFORGE_OPENROUTER_ONLY"))
+    with _catalog_lock:
+        hit = _catalog_cache.get(cache_key)
+        age = time.monotonic() - hit[0] if hit else None
+        if hit and not force and age < CATALOG_TTL:
+            return list(hit[1]), None
+        models, error = _run_catalog(executable, env, timeout)
+        if error is None:
+            _catalog_cache[cache_key] = (time.monotonic(), list(models))
+        elif hit and age < 2 * CATALOG_TTL:
+            return list(hit[1]), f"stale catalog served; refresh failed: {error}"
+        return models, error
+
+
+def cached_isolation_flags(executable: str, env: dict) -> list[str]:
+    cache_key = _signature(executable)
+    with _flags_lock:
+        if cache_key not in _flags_cache:
+            help_result = subprocess.run([executable, "run", "--help"], env=env, capture_output=True,
+                                         encoding="utf-8", errors="replace", timeout=10, check=True)
+            _flags_cache[cache_key] = [flag for flag in ("--standalone", "--pure") if flag in help_result.stdout]
+        return list(_flags_cache[cache_key])
 
 
 def choose_model(models: list[Model], settings: Settings) -> Model:

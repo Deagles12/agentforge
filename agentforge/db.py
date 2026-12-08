@@ -784,14 +784,46 @@ class Store:
         with self.connect() as db:
             db.execute("UPDATE tasks SET validation_status=?,updated=? WHERE id=?",(status,time.time(),task_id))
 
-    def model_stats(self) -> dict[str,dict]:
+    def model_stats(self, kind: str | None = None) -> dict[str,dict]:
+        """Per-model quality: review outcomes plus attempt reliability, token cost per success and latency."""
         with self.connect() as db:
-            rows=db.execute("""
+            stats: dict[str,dict] = {}
+            def entry(model):
+                return stats.setdefault(model,{"reviewed":0,"accepted":0,"rework":0,"tokens":0,"attempts":0,"ok_attempts":0,
+                    "fail_by_category":{},"failure_rate":0.0,"avg_duration":None,"tokens_per_success":None,"tasks_by_kind":{}})
+            for r in db.execute("""
                 SELECT model,COUNT(*) reviewed,SUM(accepted) accepted,SUM(rework) rework,
                        SUM(COALESCE(input_tokens,0)+COALESCE(output_tokens,0)) tokens
-                FROM tasks WHERE reviewed=1 AND model IS NOT NULL GROUP BY model
-            """).fetchall()
-            return {r["model"]:{"reviewed":r["reviewed"],"accepted":r["accepted"],"rework":r["rework"],"tokens":r["tokens"]} for r in rows}
+                FROM tasks WHERE reviewed=1 AND model IS NOT NULL AND (? IS NULL OR task_kind=?) GROUP BY model
+            """,(kind,kind)):
+                entry(r["model"]).update(reviewed=r["reviewed"],accepted=r["accepted"],rework=r["rework"],tokens=r["tokens"])
+            for r in db.execute("""
+                SELECT a.model,COALESCE(a.category,CASE WHEN a.exit_code=0 THEN NULL ELSE 'unknown' END) failure,COUNT(*) n
+                FROM attempts a JOIN tasks t ON t.id=a.task_id
+                WHERE a.model IS NOT NULL AND a.ended_at IS NOT NULL AND (? IS NULL OR t.task_kind=?)
+                GROUP BY a.model,failure
+            """,(kind,kind)):
+                e=entry(r["model"]); e["attempts"]+=r["n"]
+                if r["failure"] is None:e["ok_attempts"]+=r["n"]
+                else:e["fail_by_category"][r["failure"]]=r["n"]
+            for model,e in stats.items():
+                if e["attempts"]:e["failure_rate"]=(e["attempts"]-e["ok_attempts"])/e["attempts"]
+            for r in db.execute("""
+                SELECT a.model,AVG(a.ended_at-a.started_at) duration FROM attempts a JOIN tasks t ON t.id=a.task_id
+                WHERE a.model IS NOT NULL AND a.ended_at IS NOT NULL AND a.started_at IS NOT NULL AND (? IS NULL OR t.task_kind=?)
+                GROUP BY a.model
+            """,(kind,kind)):
+                entry(r["model"])["avg_duration"]=r["duration"]
+            for r in db.execute("""
+                SELECT model,AVG(COALESCE(input_tokens,0)+COALESCE(output_tokens,0)) per_success FROM tasks
+                WHERE model IS NOT NULL AND (accepted=1 OR status='completed') AND (input_tokens IS NOT NULL OR output_tokens IS NOT NULL)
+                      AND (? IS NULL OR task_kind=?) GROUP BY model
+            """,(kind,kind)):
+                entry(r["model"])["tokens_per_success"]=r["per_success"] or None
+            for r in db.execute("""SELECT model,task_kind,COUNT(*) n FROM tasks WHERE model IS NOT NULL
+                AND (? IS NULL OR task_kind=?) GROUP BY model,task_kind""",(kind,kind)):
+                entry(r["model"])["tasks_by_kind"][r["task_kind"]]=r["n"]
+            return stats
 
     def log(self, task_id: str, level: str, message: str) -> None:
         with self.connect() as db:

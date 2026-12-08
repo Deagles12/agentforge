@@ -16,16 +16,21 @@ from pathlib import Path
 from typing import Callable
 
 from .validation import run_specs, run_validation, validate_test_modules, validation_environment  # noqa: F401 (re-exported)
-from .config import Settings, is_within, validate_workspace, worker_environment
+from .config import SECRET_PATTERN, Settings, is_within, validate_workspace, worker_environment, worker_limits
 from .db import Store, TERMINAL
 from .recovery import Attempt, Category, CooldownRegistry, Failure, RecoveryPolicy, classify_failure, plan_next
 from .credentials import read_key, redact
 from .providers import choose_model, discover_models, resolve_opencode
+from .adapters import LaunchSpec, OpenCodeAdapter, get_adapter
+from .context import ContextBuilder
+try:
+    from .providers import cached_isolation_flags, invalidate_catalog
+except ImportError:
+    cached_isolation_flags = invalidate_catalog = None
 from .routing import rank_models
 from .diagnostics import trace
 from .process_tree import ProcessTree, WorkspaceLock
 
-SECRET_PATTERN=re.compile(r"(?is)(?:-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:api[_-]?key|access[_-]?token|client[_-]?secret|password)\s*[:=]\s*[^\s,;]{8,}|\bBearer\s+[A-Za-z0-9._~+/-]{16,}|\b(?:sk-[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,})\b)")
 RATE_LIMIT=re.compile(r"429|rate[-_ ]limit|free-models-per-day")
 SETUP_RETRY_DELAY=(0.5,1.0)
 
@@ -235,6 +240,7 @@ class AgentForge:
                             self._running.add(task["id"])
                             slot = next(available)
                             for key, values in (
+                                ('harness',self.settings.worker_harnesses),
                                 ('configured_model',self.settings.worker_models),
                                 ('fallback_model',self.settings.worker_fallbacks),
                                 ('worker_name',self.settings.worker_names),
@@ -264,9 +270,12 @@ class AgentForge:
     def _probe(self) -> tuple[str, list[str], list]:
         env = worker_environment()
         executable = resolve_opencode(self.settings.opencode_command, env.get("PATH"))
-        help_result = subprocess.run([executable, "run", "--help"], env=env, capture_output=True,
-                                     encoding="utf-8", errors="replace", timeout=10, check=True)
-        isolation_flags = [flag for flag in ("--standalone", "--pure") if flag in help_result.stdout]
+        if cached_isolation_flags:
+            isolation_flags = cached_isolation_flags(executable, env)
+        else:
+            help_result = subprocess.run([executable, "run", "--help"], env=env, capture_output=True,
+                                         encoding="utf-8", errors="replace", timeout=10, check=True)
+            isolation_flags = [flag for flag in ("--standalone", "--pure") if flag in help_result.stdout]
         models, discovery_error = discover_models(executable)
         if self.openrouter_only:
             models = [model for model in models if model.provider == 'openrouter' and model.free]
@@ -275,7 +284,7 @@ class AgentForge:
         return executable, isolation_flags, models
 
     def _worker_command(self, executable: str, flags: list[str], model_id: str, prompt: str) -> list[str]:
-        return [executable, "run", *flags, "--format", "json", "--model", model_id, "--", prompt]
+        return OpenCodeAdapter().command(model_id, prompt, executable=executable, flags=flags)
 
     def _candidates(self, task: dict, models: list) -> list[str]:
         fixed_model = task.get('configured_model')
@@ -495,12 +504,22 @@ class AgentForge:
         return None
 
     def _prepare(self, task, state):
-        """Probe OpenCode and pick candidates; transient errors are retried, a missing executable is fatal at once."""
+        """Probe the slot's harness and pick candidates; transient errors are retried, a missing executable or a bad harness is fatal at once."""
+        harness = task.get('harness') or 'opencode'
+        adapter = get_adapter(harness,self.settings)
+        info = adapter.probe(worker_environment())
+        if not info.available:
+            raise RuntimeError(f'Worker harness {harness} is unavailable: {info.detail}')
+        if harness == 'openai-compatible':
+            pinned = [model for model in dict.fromkeys((task.get('configured_model'),task.get('fallback_model'))) if model]
+            if not pinned:
+                raise RuntimeError('The openai-compatible harness needs a configured worker model for this slot')
+            return adapter, '', [], pinned, state['base_commit'] or self._base_commit(task['id'])
         for left in (2,1,0):
             try:
                 executable, isolation_flags, models = self._probe()
                 candidates = self._candidates(task,models)
-                return executable, isolation_flags, candidates, state['base_commit'] or self._base_commit(task['id'])
+                return adapter, executable, isolation_flags, candidates, state['base_commit'] or self._base_commit(task['id'])
             except FileNotFoundError:
                 raise
             except Exception:
@@ -527,7 +546,7 @@ class AgentForge:
         state = store.task(task_id)
         generation = state['generation']
         try:
-            executable, isolation_flags, candidates, base = self._prepare(task,state)
+            adapter, executable, isolation_flags, candidates, base = self._prepare(task,state)
         except Exception as exc:
             if self._stop.is_set():
                 if not resume:
@@ -540,16 +559,9 @@ class AgentForge:
             label = task.get('worker_name') or 'Worker'
             role = task.get('worker_role')
             store.log(task_id, 'INFO', f'Assigned to {label}' + (f' ({role})' if role else ''))
-        prompt = (
-            "You are an independent coding worker. Work only in this repository. "
-            "Do not push, publish, or access files outside this workspace. Do not invoke AgentForge or recursively spawn workers. "
-            "Read only the scoped files below. Do not search unrelated directories or load broad project context. "
-            "Do not solve unrelated issues. Make the smallest complete change and report changed paths and checks.\n\n" +
-            ("Specialization: " + task["worker_role"] + "\n\n" if task.get("worker_role") else "") +
-            "Task: " + task["prompt"] +
-            ("\n\nRelevant context (concise):\n"+task["context"] if task.get("context") else "")+
-            ("\n\nFiles in scope:\n"+"\n".join("- "+p for p in json.loads(task.get("files_json") or "[]")) if task.get("files_json") else "")
-        )
+        files = json.loads(task.get('files_json') or '[]')
+        limits = worker_limits(self.settings.worker_limits)
+        builder = ContextBuilder(self.workspace,store)
         rows = store.attempts(task_id)
         floor = state['attempt_floor']
         history = [Attempt(r['number'],r['model'],_category(r['category']),r['started_at'],r['ended_at'] or r['started_at'])
@@ -593,24 +605,31 @@ class AgentForge:
                 self._handoff(task_id,generation,f'fatal: {Category.CONFIG_FATAL.value}: {exc}',Category.CONFIG_FATAL.value)
                 return
             try:
-                attempt = store.begin_attempt(task_id,model,worktree=str(worktree),base_commit=base)
+                attempt = store.begin_attempt(task_id,model,harness=adapter.name,worktree=str(worktree),base_commit=base)
             except ValueError:
                 return
             attempt_id, generation = attempt['attempt_id'], attempt['generation']
             store.update_task(task_id,generation=generation,status='running',error=None)
             store.log(task_id,"INFO",f"Attempt {number}/{policy.max_attempts} with {model}")
+            caps = adapter.capabilities()
+            store.log(task_id,'INFO',f"Harness {adapter.name}: enforced {', '.join(k for k,v in caps.items() if v) or 'none'}; "
+                      f"not enforced {', '.join(k for k,v in caps.items() if not v) or 'none'}")
+            prompt = builder.build(task,base=base,capabilities=caps,limits=limits,
+                                   attempts=[r for r in store.attempts(task_id) if r['number'] > floor and r['category']])
             env = worker_environment()
             if model.startswith("openrouter/"):
                 key = read_key()
                 if key:
                     env["OPENROUTER_API_KEY"] = key
+            env = adapter.prepare_env(env,model)
             usage: dict = {}
-            command = self._worker_command(executable,isolation_flags,model,prompt)
+            command = (self._worker_command(executable,isolation_flags,model,prompt) if adapter.name == 'opencode'
+                       else adapter.command(model,prompt,scope=files,limits=limits))
             process = spawn_error = None
             with self._process_lock:
                 if not self._stop.is_set():
                     try:
-                        process = launch_worker(command,worktree,env)
+                        process = adapter.start(LaunchSpec(command,worktree,env))
                         self._processes[task_id] = process
                     except OSError as exc:
                         spawn_error = str(exc)
@@ -630,6 +649,8 @@ class AgentForge:
                 store.finish_attempt(attempt_id,generation,exit_code=code,usage=usage or None)
                 break
             history.append(Attempt(number,model,failure.category,time.time(),time.time()))
+            if failure.category is Category.MODEL_UNAVAILABLE and invalidate_catalog:
+                invalidate_catalog()
             if failure.category is Category.CANCELLED:
                 store.finish_attempt(attempt_id,generation,exit_code=code,category=failure.category.value,error=detail,usage=usage or None)
                 store.update_task(task_id,status='cancelled',force=True)

@@ -2,12 +2,30 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import tempfile
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from .recovery import RecoveryPolicy
+
+SECRET_PATTERN=re.compile(r"(?is)(?:-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:api[_-]?key|access[_-]?token|client[_-]?secret|password)\s*[:=]\s*[^\s,;]{8,}|\bBearer\s+[A-Za-z0-9._~+/-]{16,}|\b(?:sk-[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,})\b)")
+DEFAULT_LIMITS = {'max_iterations':12,'max_tool_calls':30,'max_context_tokens':24000,'max_output_tokens':4000,'wall_seconds':None}
+
+
+def worker_limits(value: dict | None) -> dict:
+    """Defaults merged with overrides; every value must be a positive number (wall_seconds may be None)."""
+    extra = set(value or {}) - set(DEFAULT_LIMITS)
+    if extra:
+        raise ValueError(f"unknown worker_limits: {sorted(extra)}")
+    limits = {**DEFAULT_LIMITS, **(value or {})}
+    for key, item in limits.items():
+        if item is None and key == 'wall_seconds':
+            continue
+        if isinstance(item, bool) or not isinstance(item, (int, float)) or item <= 0:
+            raise ValueError(f"worker_limits.{key} must be a positive number")
+    return limits
 
 
 @dataclass
@@ -32,6 +50,9 @@ class Settings:
     worker_roles: tuple[str, ...] = ()
     recovery: dict | None = None
     dependency_ready: str = 'integrated'
+    worker_harnesses: tuple[str, ...] = ()
+    openai_base_url: str = ''
+    worker_limits: dict | None = None
 
     def __post_init__(self):
         if self.dependency_ready not in ('integrated','completed'):
@@ -39,6 +60,9 @@ class Settings:
         self.max_workers = max(1, min(5, int(self.max_workers)))
         self.retries = max(0, min(2, int(self.retries)))
         RecoveryPolicy.from_dict(self.recovery)
+        if not all(isinstance(h, str) for h in self.worker_harnesses):
+            raise ValueError('worker_harnesses must be strings')
+        worker_limits(self.worker_limits)
 
     @classmethod
     def load(cls, path: Path | None = None) -> "Settings":

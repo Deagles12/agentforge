@@ -13,13 +13,13 @@ from .policy import delegation_denied
 from .credentials import redact
 from .providers import discover_models
 from .runtime import get_project, project_settings, service, set_project
-from .routing import recommend_route, rank_models
+from .routing import recommend_route, rank_models, route_args
 
 
 TOOLS = [
     {"name":"agentforge_set_project","description":"Select a local Git repository for AgentForge workers.","inputSchema":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}},
     {"name":"agentforge_models","description":"List models discovered from the installed OpenCode CLI; no credentials are returned.","inputSchema":{"type":"object","properties":{}}},
-    {"name":"agentforge_recommend","description":"Recommend script, Codex, trial worker, or automatic worker based on task risk and measured worker quality.","inputSchema":{"type":"object","properties":{"prompt":{"type":"string"},"independent":{"type":"boolean"},"complexity":{"type":"string","enum":["low","medium","high"]},"risk":{"type":"string","enum":["low","medium","high"]}},"required":["prompt"]}},
+    {"name":"agentforge_recommend","description":"Recommend script, Codex, trial worker, or automatic worker based on task risk and measured worker quality.","inputSchema":{"type":"object","properties":{"prompt":{"type":"string"},"independent":{"type":"boolean"},"complexity":{"type":"string","enum":["low","medium","high"]},"risk":{"type":"string","enum":["low","medium","high"]},"task_kind":{"type":"string","enum":["code_change","research","review","test","command"]},"deterministic":{"type":"boolean","description":"True: a local command covers it (script). False: disables the keyword script fallback."},"files":{"type":"array","items":{"type":"string"},"description":"Files the task touches; more than 8 stays with the coordinator."},"needs_tools":{"type":"boolean"},"context_tokens":{"type":"integer","description":"Estimated context size; above 60000 stays with the coordinator."}},"required":["prompt"]}},
     {"name":"agentforge_status","description":"Read task, worker, queue, token, and provider-reported cost state, including each task's recovery view (retry_wait, attempts, fallback_allowed), recovery_active and coordinator_may_take.","inputSchema":{"type":"object","properties":{}}},
     {"name":"agentforge_enqueue","description":"Queue an independent coding task for an isolated OpenCode worker. Pass only a short task, required file paths, concise context, and explicit unittest modules to validate on the host.","inputSchema":{"type":"object","properties":{"title":{"type":"string"},"prompt":{"type":"string"},"context":{"type":"string"},"files":{"type":"array","items":{"type":"string"}},"tests":{"type":"array","items":{"type":"string"}},"depends_on":{"type":"array","items":{"type":"string"}},"idempotency_key":{"type":"string","maxLength":128,"description":"Repeat the same key to get the same task id after a timed-out request."},"task_kind":{"type":"string","enum":["code_change","research","review","test","command"],"default":"code_change","description":"Non-code_change kinds may finish without file changes."}},"required":["title","prompt"]}},
     {"name":"agentforge_wait","description":"Bounded long poll (max 25s): returns when any watched task is completed, validation_failed, recovery_exhausted, failed, cancelled or blocked, or on timeout. Omit task_ids to watch all non-terminal tasks.","inputSchema":{"type":"object","properties":{"task_ids":{"type":"array","items":{"type":"string"}},"timeout_seconds":{"type":"number","default":20,"maximum":25}}}},
@@ -51,13 +51,13 @@ class Server:
             project=get_project()
             denied=delegation_denied(project or Path.cwd())
             if denied:
-                route=recommend_route(args["prompt"],independent=args.get("independent",False),complexity=args.get("complexity"),risk=args.get("risk"))
+                route=recommend_route(args["prompt"],**route_args(args))
                 return {"route":"script" if route["route"]=="script" else "codex","reason":denied}
             stats=service(project).store.model_stats() if project else {}
             models,_=discover_models()
-            ranked=rank_models(models,stats)
+            ranked=rank_models(models,stats,kind=args.get("task_kind"))
             best=ranked[0] if ranked else {"reviewed":0,"accepted_rate":0.0,"id":None}
-            return {**recommend_route(args["prompt"],independent=args.get("independent",False),complexity=args.get("complexity"),risk=args.get("risk"),accepted_rate=best["accepted_rate"],samples=best["reviewed"]),"model":best.get("id"),"model_performance":stats}
+            return {**recommend_route(args["prompt"],accepted_rate=best["accepted_rate"],samples=best["reviewed"],**route_args(args)),"model":best.get("id"),"model_performance":stats}
         if name == "agentforge_status":
             project = get_project()
             if not project:
