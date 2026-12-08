@@ -2,11 +2,14 @@
 from dataclasses import replace
 from http.client import HTTPConnection
 import json
+import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import subprocess
 import sys
+import tempfile
 from threading import Lock, Thread
 import time
 
@@ -78,6 +81,27 @@ def wait_tasks(agent, task_ids, timeout, run_id=None):
         time.sleep(min(0.5,max(0,deadline-time.monotonic())))
     return {'tasks':[{**{k:row[k] for k in ('id','title','status','model','error')},'recovery':agent.recovery_view(row['id'])}
                      for row in rows],'timed_out':bool(ids) and not done}
+
+
+def worktree_diff(root, target):
+    """Diff of a worktree incl. new files, computed on a throwaway copy of its index so the live index stays untouched."""
+    git = ['git','-C',str(root)]
+    path = subprocess.run([*git,'rev-parse','--git-path','index'],capture_output=True,encoding='utf-8',timeout=10,check=True).stdout.strip()
+    source = Path(path) if Path(path).is_absolute() else Path(root)/path
+    with tempfile.TemporaryDirectory() as folder:
+        temp = Path(folder)/'index'
+        if source.exists():
+            shutil.copyfile(source,temp)
+        env = {**os.environ,'GIT_INDEX_FILE':str(temp)}
+        subprocess.run([*git,'add','-N','.'],capture_output=True,timeout=30,check=True,env=env)  # show new files in the diff
+        diff = subprocess.run([*git,'diff','--no-ext-diff','--no-textconv',target,'--'],
+            capture_output=True,encoding='utf-8',errors='replace',timeout=10,check=True,env=env)
+    try:
+        listing = subprocess.run([*git,'--no-optional-locks','status','--short','--untracked-files=all'],
+            capture_output=True,encoding='utf-8',errors='replace',timeout=10,check=True).stdout
+    except subprocess.TimeoutExpired:
+        listing = ''
+    return redact(diff.stdout), redact(listing[:8000])
 
 
 class NativeGateway:
@@ -165,7 +189,8 @@ class NativeGateway:
             if key is not None and (not isinstance(key,str) or not 0<len(key)<=128):
                 raise ValueError('idempotency_key must be a string of 1-128 characters')
             return {'task_id':agent.enqueue(args['title'],args['prompt'],args.get('depends_on'),
-                                           args.get('context',''),args.get('files',[]),args.get('tests',[]),idempotency_key=key)}
+                                           args.get('context',''),args.get('files',[]),args.get('tests',[]),idempotency_key=key,
+                                           task_kind=args.get('task_kind','code_change'))}
         if name == 'agentforge_status':
             return {'project':str(agent.workspace),'run_id':agent.run_id,**status_view(agent,agent.run_id)}
         if name == 'agentforge_wait':
@@ -215,14 +240,12 @@ class NativeGateway:
                     raise ValueError('offset must be >= 0 and limit within 1-64000')
                 base = task['base_commit']
                 target = base if base and re.fullmatch('[a-f0-9]{40,64}',base) else 'HEAD'
-                subprocess.run(['git','-C',str(root),'add','-N','.'],capture_output=True,timeout=30,check=True)  # show new files in the diff
-                diff = subprocess.run(['git','-C',str(root),'diff','--no-ext-diff','--no-textconv',target,'--'],
-                    capture_output=True,encoding='utf-8',errors='replace',timeout=10,check=True)
-                files = subprocess.run(['git','-C',str(root),'status','--short','--untracked-files=all'],
-                    capture_output=True,encoding='utf-8',errors='replace',timeout=10,check=True)
-                text = redact(diff.stdout)
+                try:
+                    text, files = worktree_diff(root,target)
+                except (subprocess.SubprocessError,OSError) as exc:
+                    return {'task':task,'recovery':recovery,'error':'Could not read the worktree diff: '+redact(exc)[:300]}
                 end = offset+limit
-                return {'task':task,'diff':text[offset:end],'files':redact(files.stdout[:8000]),'truncated':end<len(text),
+                return {'task':task,'diff':text[offset:end],'files':files,'truncated':end<len(text),
                         'next_offset':end if end<len(text) else None,'recovery':recovery}
             return {'task':task,'recovery':recovery}
         raise ValueError('Unknown native tool.')

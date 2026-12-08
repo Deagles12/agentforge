@@ -9,6 +9,8 @@ from contextlib import contextmanager
 
 
 TERMINAL = {'completed','failed','validation_failed','cancelled','blocked','recovery_exhausted'}
+DEAD = {'failed','recovery_exhausted','cancelled','blocked'}
+TASK_KINDS = ('code_change','research','review','test','command')
 
 
 class Store:
@@ -286,9 +288,10 @@ class Store:
             if existing:
                 return existing['id']
             new_id = uuid.uuid4().hex[:12]
-            db.execute('''INSERT INTO tasks(id,title,prompt,context,files_json,tests_json,created,updated,run_id,retry_of)
-                          VALUES(?,?,?,?,?,?,?,?,?,?)''', (new_id,row['title'],row['prompt'],row['context'],
-                                                         row['files_json'],row['tests_json'],now,now,row['run_id'],task_id))
+            db.execute('''INSERT INTO tasks(id,title,prompt,context,files_json,tests_json,created,updated,run_id,retry_of,task_kind)
+                          VALUES(?,?,?,?,?,?,?,?,?,?,?)''', (new_id,row['title'],row['prompt'],row['context'],
+                                                         row['files_json'],row['tests_json'],now,now,row['run_id'],task_id,
+                                                         row['task_kind']))
             db.execute('INSERT INTO dependencies SELECT ?,depends_on FROM dependencies WHERE task_id=?',(new_id,task_id))
             db.execute('INSERT INTO logs(task_id,at,level,message) VALUES(?,?,?,?)',
                        (new_id,now,'INFO','Retry of ' + task_id))
@@ -392,6 +395,9 @@ class Store:
                     codex_totals=codex_totals,costs=costs,recent=list(distinct.values()))
 
     def recover_runs(self):
+        """Startup cleanup for runs whose owning process is gone: no session remains to drive their queued or
+        retry_wait tasks, so those are cancelled with the run. Tasks of a live run are resumed in-process by
+        AgentForge.start() through recover_orphan(), not here."""
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
             ids = [row[0] for row in db.execute("SELECT id FROM runs WHERE state IN ('starting','running','stopping')")]
@@ -457,13 +463,16 @@ class Store:
     def add_task(self, title: str, prompt: str, depends_on: list[str] | None = None,
                  context: str = "", files: list[str] | None = None, tests: list[str] | None = None,
                  run_id: str | None = None, idempotency_key: str | None = None, task_kind: str = 'code_change') -> str:
+        if task_kind not in TASK_KINDS:
+            raise ValueError('task_kind must be one of: ' + ', '.join(TASK_KINDS))
         task_id = uuid.uuid4().hex[:12]
         now = time.time()
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
             if idempotency_key:
-                existing = db.execute('SELECT id FROM tasks WHERE run_id IS ? AND idempotency_key=?',(run_id,idempotency_key)).fetchone()
-                if existing:
+                existing = db.execute('SELECT id,status FROM tasks WHERE run_id IS ? AND idempotency_key=? ORDER BY created DESC LIMIT 1',
+                                      (run_id,idempotency_key)).fetchone()
+                if existing and existing['status'] not in DEAD:
                     return existing['id']
             for parent in set(depends_on or []):
                 if not db.execute('SELECT 1 FROM tasks WHERE id=?',(parent,)).fetchone():
@@ -646,6 +655,31 @@ class Store:
     def orphaned_attempts(self) -> list[dict]:
         with self.connect() as db:
             return [dict(r) for r in db.execute("SELECT * FROM tasks WHERE status IN ('starting','running','testing') ORDER BY started_at")]
+
+    def recover_orphan(self, task_id, max_attempts) -> str | None:
+        """Close the dangling attempt of a task whose worker is gone; retry_wait (due now) or recovery_exhausted."""
+        now = time.time()
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT status,attempts FROM tasks WHERE id=? AND status IN ('starting','running','testing')",
+                             (task_id,)).fetchone()
+            if row is None: return None
+            db.execute("UPDATE attempts SET ended_at=?,error='worker process lost',category='transient' WHERE task_id=? AND ended_at IS NULL",
+                       (now,task_id))
+            if row['attempts'] >= max_attempts:
+                status = 'recovery_exhausted'
+                db.execute("""UPDATE tasks SET status=?,owner='coordinator',fallback_reason='exhausted: worker process lost',
+                    error='worker process lost',error_category='transient',generation=generation+1,ended_at=?,next_retry_at=NULL,updated=? WHERE id=?""",
+                           (status,now,now,task_id))
+            else:
+                status = 'retry_wait'
+                db.execute("""UPDATE tasks SET status=?,error='worker process lost',error_category='transient',generation=generation+1,
+                    next_retry_at=?,recovery_started_at=COALESCE(recovery_started_at,?),updated=? WHERE id=?""",
+                           (status,now,now,now,task_id))
+            run_id = db.execute("SELECT run_id FROM tasks WHERE id=?",(task_id,)).fetchone()[0]
+            db.execute("""INSERT INTO events(run_id,task_id,at,source,level,type,message)
+                VALUES(?,?,?,'worker','warning','task.orphaned',?)""",(run_id,task_id,now,f'Worker process lost; task moved to {status}'))
+        return status
 
     def block_dependents(self, db=None) -> int:
         if db is None:

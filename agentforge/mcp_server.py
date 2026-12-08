@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .config import is_worker_process
 from .native import status_view, wait_tasks
-from .policy import delegation_denied, revalidate
+from .policy import delegation_denied
 from .credentials import redact
 from .providers import discover_models
 from .runtime import get_project, project_settings, service, set_project
@@ -21,7 +21,7 @@ TOOLS = [
     {"name":"agentforge_models","description":"List models discovered from the installed OpenCode CLI; no credentials are returned.","inputSchema":{"type":"object","properties":{}}},
     {"name":"agentforge_recommend","description":"Recommend script, Codex, trial worker, or automatic worker based on task risk and measured worker quality.","inputSchema":{"type":"object","properties":{"prompt":{"type":"string"},"independent":{"type":"boolean"},"complexity":{"type":"string","enum":["low","medium","high"]},"risk":{"type":"string","enum":["low","medium","high"]}},"required":["prompt"]}},
     {"name":"agentforge_status","description":"Read task, worker, queue, token, and provider-reported cost state, including each task's recovery view (retry_wait, attempts, fallback_allowed), recovery_active and coordinator_may_take.","inputSchema":{"type":"object","properties":{}}},
-    {"name":"agentforge_enqueue","description":"Queue an independent coding task for an isolated OpenCode worker. Pass only a short task, required file paths, concise context, and explicit unittest modules to validate on the host.","inputSchema":{"type":"object","properties":{"title":{"type":"string"},"prompt":{"type":"string"},"context":{"type":"string"},"files":{"type":"array","items":{"type":"string"}},"tests":{"type":"array","items":{"type":"string"}},"depends_on":{"type":"array","items":{"type":"string"}},"idempotency_key":{"type":"string","description":"Repeat the same key to get the same task id after a timed-out request."}},"required":["title","prompt"]}},
+    {"name":"agentforge_enqueue","description":"Queue an independent coding task for an isolated OpenCode worker. Pass only a short task, required file paths, concise context, and explicit unittest modules to validate on the host.","inputSchema":{"type":"object","properties":{"title":{"type":"string"},"prompt":{"type":"string"},"context":{"type":"string"},"files":{"type":"array","items":{"type":"string"}},"tests":{"type":"array","items":{"type":"string"}},"depends_on":{"type":"array","items":{"type":"string"}},"idempotency_key":{"type":"string","maxLength":128,"description":"Repeat the same key to get the same task id after a timed-out request."},"task_kind":{"type":"string","enum":["code_change","research","review","test","command"],"default":"code_change","description":"Non-code_change kinds may finish without file changes."}},"required":["title","prompt"]}},
     {"name":"agentforge_wait","description":"Bounded long poll (max 25s): returns when any watched task is completed, validation_failed, recovery_exhausted, failed, cancelled or blocked, or on timeout. Omit task_ids to watch all non-terminal tasks.","inputSchema":{"type":"object","properties":{"task_ids":{"type":"array","items":{"type":"string"}},"timeout_seconds":{"type":"number","default":20,"maximum":25}}}},
     {"name":"agentforge_cancel_task","description":"Cancel a queued, retrying or running worker task.","inputSchema":{"type":"object","properties":{"task_id":{"type":"string"}},"required":["task_id"]}},
     {"name":"agentforge_start","description":"Start the bounded local worker queue.","inputSchema":{"type":"object","properties":{}}},
@@ -72,7 +72,7 @@ class Server:
         if name == "agentforge_enqueue":
             svc=self._service()
             self._allow(svc)
-            return {"task_id":svc.enqueue(args["title"],args["prompt"],args.get("depends_on"),args.get("context",""),args.get("files",[]),args.get("tests",[]),idempotency_key=args.get("idempotency_key"))}
+            return {"task_id":svc.enqueue(args["title"],args["prompt"],args.get("depends_on"),args.get("context",""),args.get("files",[]),args.get("tests",[]),idempotency_key=args.get("idempotency_key"),task_kind=args.get("task_kind","code_change"))}
         if name == "agentforge_start":
             self._allow(self._service())
             self._service().start()
@@ -94,7 +94,6 @@ class Server:
     def _service(self):
         if self.agent is None:
             self.agent = service()
-            self.agent.delegation_check = revalidate(self.agent.workspace)
         return self.agent
 
     @staticmethod

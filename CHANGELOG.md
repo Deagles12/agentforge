@@ -7,6 +7,8 @@
 - MCP: `agentforge_status` recovery view, `recovery_active`, `coordinator_may_take`; new `agentforge_wait` and `agentforge_cancel_task`; `idempotency_key` on `agentforge_enqueue`; paged `agentforge_result` that includes untracked files; `agentforge_recommend` uses per-model cooldowns instead of a one-hour global block.
 - Skills and coordinator guide describe worker-first recovery. Git worktrees are still not a security sandbox.
 
+- Review fixes: orphaned running tasks are resumed on start; failures classify only provider error/retry events; consent enforced in `runtime.service()` and read from the dashboard's settings file; `task_kind` on enqueue; `agentforge_result` diffs on a throwaway index; setup probes retry transient errors; atomic settings save; idempotency keys do not return dead tasks.
+
 ## Unreleased
 
 - Added an authenticated loopback gateway for native Codex and Claude Code MCP clients, project-scoped session binding and worker result retrieval.

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+import random
 import re
 import subprocess
 import sys
@@ -25,6 +26,7 @@ from .process_tree import ProcessTree, WorkspaceLock
 
 SECRET_PATTERN=re.compile(r"(?is)(?:-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:api[_-]?key|access[_-]?token|client[_-]?secret|password)\s*[:=]\s*[^\s,;]{8,}|\bBearer\s+[A-Za-z0-9._~+/-]{16,}|\b(?:sk-[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,})\b)")
 RATE_LIMIT=re.compile(r"429|rate[-_ ]limit|free-models-per-day")
+SETUP_RETRY_DELAY=(0.5,1.0)
 TEST_MODULE=re.compile(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$")
 
 
@@ -133,7 +135,9 @@ class AgentForge:
 
     def enqueue(self, title: str, prompt: str, depends_on: list[str] | None = None,
                 context: str = "", files: list[str] | None = None, tests: list[str] | None = None,
-                idempotency_key: str | None = None) -> str:
+                idempotency_key: str | None = None, task_kind: str = 'code_change') -> str:
+        if idempotency_key is not None and (not isinstance(idempotency_key,str) or not 0<len(idempotency_key)<=128):
+            raise ValueError('idempotency_key must be a string of 1-128 characters')
         if not title.strip() or not prompt.strip():
             raise ValueError("Task title and prompt are required")
         if SECRET_PATTERN.search(prompt) or SECRET_PATTERN.search(context) or any(redact(v) != v for v in (title, prompt, context)):
@@ -151,7 +155,7 @@ class AgentForge:
             safe_files.append(raw.replace("\\","/"))
         test_modules=validate_test_modules(tests or [])
         return self.store.add_task(title.strip()[:160], prompt.strip()[:4000], depends_on, context.strip()[:4000], safe_files,test_modules,
-                                   run_id=self.run_id, idempotency_key=idempotency_key)
+                                   run_id=self.run_id, idempotency_key=idempotency_key, task_kind=task_kind)
 
     def start(self) -> None:
         with self._scheduler_lock:
@@ -163,6 +167,8 @@ class AgentForge:
             lease = WorkspaceLock(self.root / 'scheduler.lock')
             lease.__enter__()
             try:
+                self._running.clear()  # ids of a previous run (e.g. retry_wait before stop) must not block resuming
+                self._recover_orphans()
                 self._stop.clear()
                 self.store.set_control('queue','running')
                 self.store.set_control('max_workers',str(worker_slots(self.settings.max_workers)))
@@ -195,7 +201,20 @@ class AgentForge:
             if process.poll() is None:
                 process.agentforge_tree.close()
 
+    def _recover_orphans(self) -> None:
+        """With the scheduler lease held nothing owns starting/running/testing tasks: resume them within their budget."""
+        for task in self.store.orphaned_attempts():
+            if task['id'] not in self._running and (self.run_id is None or task['run_id'] == self.run_id):
+                if self.store.recover_orphan(task['id'],self.policy.max_attempts):
+                    self.store.log(task['id'],'WARNING','Worker process lost; recovering the task')
+
     def _run_loop(self) -> None:
+        try:
+            self._schedule()
+        finally:
+            self._running.clear()
+
+    def _schedule(self) -> None:
         limit = worker_slots(self.settings.max_workers)
         with ThreadPoolExecutor(max_workers=limit) as pool:
             futures = {}
@@ -300,15 +319,19 @@ class AgentForge:
             self._stop.wait(min(0.25, max(0.01, until - time.time())))
 
     @staticmethod
-    def _has_changes(worktree: str | Path) -> bool:
-        out = subprocess.run(['git','-C',str(worktree),'status','--porcelain','--untracked-files=all'],
-                             capture_output=True,text=True,timeout=30).stdout
-        return bool(out.strip())
+    def _has_changes(worktree: str | Path, base: str | None = None) -> bool:
+        """Uncommitted files or, when `base` is known, a commit made in the worktree."""
+        git = ['git','-C',str(worktree)]
+        out = subprocess.run([*git,'status','--porcelain','--untracked-files=all'],capture_output=True,text=True,timeout=30).stdout
+        if out.strip() or not base:
+            return bool(out.strip())
+        head = subprocess.run([*git,'rev-parse','HEAD'],capture_output=True,text=True,timeout=10)
+        return head.returncode == 0 and head.stdout.strip() != base
 
     def _handoff(self, task_id: str, generation: int, reason: str, category: str) -> None:
         reason = redact(' '.join(reason.split()))[:500]
         attempts = [a for a in self.store.attempts(task_id) if a.get('worktree')]
-        chosen = next((a for a in reversed(attempts) if self._has_changes(a['worktree'])), attempts[-1] if attempts else None)
+        chosen = next((a for a in reversed(attempts) if self._has_changes(a['worktree'],a.get('base_commit'))), attempts[-1] if attempts else None)
         fields = {'error': reason}
         if chosen:
             fields['worktree'] = chosen['worktree']
@@ -336,7 +359,7 @@ class AgentForge:
                 'attempts': attempts}
 
     def _supervise(self, task_id, attempt_id, generation, process, model, usage, total):
-        """Watch one worker process; returns (verdict, exit code, output tail, rate-limit line)."""
+        """Watch one worker process; returns (verdict, exit code, output tail, rate-limit line, classifier signal)."""
         policy = self.policy
         lines: queue.Queue = queue.Queue()
 
@@ -351,6 +374,7 @@ class AgentForge:
         reader = threading.Thread(target=pump, daemon=True)
         reader.start()
         tail: deque = deque(maxlen=20)
+        signal: deque = deque(maxlen=20)  # only provider error/retry events and stderr-like lines classify a failure
         seen_usage: set = set()
         verdict = rate_line = None
         eof = progressed = False
@@ -373,6 +397,10 @@ class AgentForge:
                     except ValueError:
                         event = None
                     category = event.get('type') if isinstance(event,dict) and isinstance(event.get('type'),str) else None
+                    if not isinstance(event,dict):
+                        signal.append(('raw',safe_line))
+                    elif category in ('error','retry'):
+                        signal.append((category,json.dumps({k:v for k,v in event.items() if k!='part'},ensure_ascii=False)))
                     if category=='retry' and RATE_LIMIT.search(safe_line.lower()):
                         verdict, rate_line = 'rate', safe_line
                     if category=='error':
@@ -423,32 +451,56 @@ class AgentForge:
             process.stdout.close()
             with self._process_lock:
                 self._processes.pop(task_id,None)
-        return verdict, code, list(tail), rate_line
+        return verdict, code, list(tail), rate_line, list(signal)
 
-    def _failure(self, task, verdict, code, tail, rate_line, worktree) -> Failure | None:
+    def _failure(self, task, verdict, code, tail, rate_line, worktree, base=None, signal=()) -> Failure | None:
         if self._stop.is_set() or self._cancel_requested(task['id']):
             return Failure(Category.CANCELLED,None,'')
-        output = '\n'.join(tail)
+
+        def classify(exit_code, lines, **kw):
+            failure = classify_failure(exit_code,'\n'.join(lines),**kw)
+            return failure if failure.detail else replace(failure,detail='\n'.join(tail)[-300:])
+
         if verdict == 'rate':
             return classify_failure(1,rate_line)
+        lines = [text for _, text in signal]
         if verdict in ('startup','idle','exec'):
-            return classify_failure(1,output,timeout_kind=verdict)
+            return classify(1,lines,timeout_kind=verdict)
         if code:
-            return classify_failure(code,output)
-        if task.get('task_kind','code_change') == 'code_change' and not self._has_changes(worktree):
+            return classify(code,lines)
+        errors = [text for kind, text in signal if kind == 'error']
+        if errors and (failure := classify(1,errors)).category is not Category.TRANSIENT:
+            return failure
+        if task.get('task_kind','code_change') == 'code_change' and not self._has_changes(worktree,base):
             return Failure(Category.INVALID_RESULT,None,'Worker exited 0 without changing any files')
         return None
+
+    def _prepare(self, task, state):
+        """Probe OpenCode and pick candidates; transient errors are retried, a missing executable is fatal at once."""
+        for left in (2,1,0):
+            try:
+                executable, isolation_flags, models = self._probe()
+                candidates = self._candidates(task,models)
+                base = state['base_commit'] or subprocess.run(['git','-C',str(self.workspace),'rev-parse','HEAD'],capture_output=True,
+                                                              text=True,timeout=10,check=True).stdout.strip()
+                return executable, isolation_flags, candidates, base
+            except FileNotFoundError:
+                raise
+            except Exception:
+                if not left or self._stop.wait(random.uniform(*SETUP_RETRY_DELAY)):
+                    raise
 
     def _run_task(self, task: dict, resume: bool = False) -> None:
         task_id, policy, store = task['id'], self.policy, self.store
         state = store.task(task_id)
         generation = state['generation']
         try:
-            executable, isolation_flags, models = self._probe()
-            candidates = self._candidates(task, models)
-            base = state['base_commit'] or subprocess.run(['git','-C',str(self.workspace),'rev-parse','HEAD'],capture_output=True,
-                                                          text=True,timeout=10,check=True).stdout.strip()
+            executable, isolation_flags, candidates, base = self._prepare(task,state)
         except Exception as exc:
+            if self._stop.is_set():
+                if not resume:
+                    store.update_task(task_id,status='cancelled',force=True)
+                return
             self._handoff(task_id,generation,f'fatal: {Category.CONFIG_FATAL.value}: {exc}',Category.CONFIG_FATAL.value)
             return
         pinned_fallback = task.get('fallback_model') if task.get('fallback_model') in candidates else None
@@ -529,14 +581,14 @@ class AgentForge:
                     except OSError as exc:
                         spawn_error = str(exc)
             if process is None:
-                verdict, code, tail, rate_line = ('spawn' if spawn_error else 'cancel'), None, [spawn_error or ''], None
+                verdict, code, tail, rate_line, signal = ('spawn' if spawn_error else 'cancel'), None, [spawn_error or ''], None, []
             else:
                 store.update_task(task_id,generation=generation,worker_pid=process.pid)
-                verdict, code, tail, rate_line = self._supervise(task_id,attempt_id,generation,process,model,usage,total)
+                verdict, code, tail, rate_line, signal = self._supervise(task_id,attempt_id,generation,process,model,usage,total)
             if verdict == 'stale':
                 return
             failure = (Failure(Category.CONFIG_FATAL,None,tail[0]) if verdict == 'spawn'
-                       else self._failure(task,verdict,code,tail,rate_line,worktree))
+                       else self._failure(task,verdict,code,tail,rate_line,worktree,base,signal))
             store.record_usage(total,task_id=task_id,provider=model.split('/')[0],model=model,final=True)
             detail = redact(failure.detail) if failure else None
             if failure is None:
@@ -571,8 +623,8 @@ class AgentForge:
             store.update_task(task_id,generation=generation,status='testing')
             try:
                 result=run_validation(worktree,modules,on_start=lambda process:self._register_validation(task_id,process))
-                if self._stop.is_set():
-                    store.update_task(task_id,status='cancelled')
+                if self._stop.is_set() or self._cancel_requested(task_id):
+                    store.update_task(task_id,status='cancelled',force=True)
                     return
                 output=redact((result.stdout+"\n"+result.stderr).strip())
                 store.log(task_id,"INFO",output or "Host-side unittest validation produced no output")
@@ -583,6 +635,9 @@ class AgentForge:
                     return
                 store.record_validation(task_id,"passed")
             except subprocess.TimeoutExpired:
+                if self._stop.is_set() or self._cancel_requested(task_id):
+                    store.update_task(task_id,status='cancelled',force=True)
+                    return
                 store.record_validation(task_id,"failed")
                 store.update_task(task_id,status="validation_failed",error="Validation timed out after 180 seconds")
                 store.log(task_id,"ERROR","Validation timed out; no automatic model retry was made")

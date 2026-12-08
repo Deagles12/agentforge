@@ -43,6 +43,17 @@ elif act == 'quota':
     emit(type='error', error={'message': 'free-models-per-day exceeded'}); sys.exit(1)
 elif act == 'hang':
     print('noise', flush=True); emit(type='retry', error={'status': 500}); time.sleep(60)
+elif act == 'tooltext':
+    emit(type='text', part={'text': 'src/app.py:401: TODO forbidden-words line 429 unauthorized'})
+    emit(type='tool_use', part={'tool': 'grep', 'state': {'output': '403 forbidden 429 rate limit'}})
+    sys.exit(1)
+elif act in ('err401', 'err429'):
+    emit(type='error', error={'name': 'APIError', 'data': {'statusCode': int(act[3:])}})
+elif act == 'commit':
+    import subprocess
+    pathlib.Path('c_%s.txt' % key).write_text('x')
+    subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@t', 'add', '-A'], check=True)
+    subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'c'], check=True)
 elif act == 'idle':
     time.sleep(60)
 elif act == 'fail':
