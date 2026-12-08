@@ -1,0 +1,208 @@
+{
+ "mode": "smoke-live",
+ "generated": "2026-12-08T04:24:05",
+ "direct_baseline": "not measured (requires a coordinator model session)",
+ "part_a": {
+  "route": "script",
+  "route_is_script": true,
+  "structure_ok": true,
+  "model_calls": 0
+ },
+ "budget_s": 900,
+ "rows": [
+  {
+   "mode": "live",
+   "inference": "live OpenCode, free OpenRouter models",
+   "scenario": "smoke_swarm",
+   "workers": 1,
+   "repeat": 1,
+   "seed": 0,
+   "tasks": 5,
+   "duration_s": 100.173,
+   "ram_mb": null,
+   "cpu_s": null,
+   "success": false,
+   "checks_passed": 0,
+   "accepted_rate": 0.8,
+   "integrated_rate": 0.8,
+   "recovery_success": 1.0,
+   "fallback_rate": 0.0,
+   "ttfa_s": 0.566,
+   "attempts": 8,
+   "retries": 3,
+   "input_tokens": 481654,
+   "output_tokens": 1261,
+   "cached_input_tokens": 432544,
+   "cache_creation_tokens": 0,
+   "cost_usd": 0.0,
+   "models": [
+    "openrouter/google/gemma-4-26b-a4b-it:free",
+    "openrouter/google/gemma-4-31b-it:free",
+    "openrouter/liquid/lfm-3-1.7b:free",
+    "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
+   ],
+   "task_states": {
+    "move4": {
+     "status": "completed",
+     "attempts": 4,
+     "category": "model_rate_limit",
+     "models": [
+      "openrouter/google/gemma-4-26b-a4b-it:free",
+      "openrouter/google/gemma-4-31b-it:free",
+      "openrouter/liquid/lfm-3-1.7b:free",
+      "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
+     ]
+    },
+    "move1": {
+     "status": "completed",
+     "attempts": 1,
+     "category": null,
+     "models": [
+      "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
+     ]
+    },
+    "move3": {
+     "status": "completed",
+     "attempts": 1,
+     "category": null,
+     "models": [
+      "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
+     ]
+    },
+    "move5": {
+     "status": "completed",
+     "attempts": 1,
+     "category": null,
+     "models": [
+      "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
+     ]
+    },
+    "move2": {
+     "status": "completed",
+     "attempts": 1,
+     "category": null,
+     "models": [
+      "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
+     ]
+    }
+   },
+   "status": "failed",
+   "blocker": null
+  },
+  {
+   "mode": "live",
+   "inference": "live OpenCode, free OpenRouter models",
+   "scenario": "smoke_swarm",
+   "workers": 3,
+   "repeat": 1,
+   "seed": 0,
+   "tasks": 5,
+   "duration_s": 59.326,
+   "ram_mb": null,
+   "cpu_s": null,
+   "success": false,
+   "checks_passed": 0,
+   "accepted_rate": 0.8,
+   "integrated_rate": 0.8,
+   "recovery_success": 0.6666666666666666,
+   "fallback_rate": 0.2,
+   "ttfa_s": 0.325,
+   "attempts": 14,
+   "retries": 9,
+   "input_tokens": 671848,
+   "output_tokens": 2010,
+   "cached_input_tokens": 620048,
+   "cache_creation_tokens": 0,
+   "cost_usd": 0.0,
+   "models": [
+    "openrouter/google/gemma-4-26b-a4b-it:free",
+    "openrouter/google/gemma-4-31b-it:free",
+    "openrouter/liquid/lfm-3-1.7b:free",
+    "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
+   ],
+   "task_states": {
+    "move4": {
+     "status": "completed",
+     "attempts": 4,
+     "category": "model_rate_limit",
+     "models": [
+      "openrouter/google/gemma-4-26b-a4b-it:free",
+      "openrouter/google/gemma-4-31b-it:free",
+      "openrouter/liquid/lfm-3-1.7b:free",
+      "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
+     ]
+    },
+    "move1": {
+     "status": "recovery_exhausted",
+     "attempts": 4,
+     "category": "model_rate_limit",
+     "models": [
+      "openrouter/google/gemma-4-26b-a4b-it:free",
+      "openrouter/google/gemma-4-31b-it:free",
+      "openrouter/liquid/lfm-3-1.7b:free",
+      "openrouter/google/gemma-4-26b-a4b-it:free"
+     ]
+    },
+    "move3": {
+     "status": "completed",
+     "attempts": 4,
+     "category": "model_rate_limit",
+     "models": [
+      "openrouter/google/gemma-4-26b-a4b-it:free",
+      "openrouter/google/gemma-4-31b-it:free",
+      "openrouter/liquid/lfm-3-1.7b:free",
+      "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
+     ]
+    },
+    "move5": {
+     "status": "completed",
+     "attempts": 1,
+     "category": null,
+     "models": [
+      "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
+     ]
+    },
+    "move2": {
+     "status": "completed",
+     "attempts": 1,
+     "category": null,
+     "models": [
+      "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
+     ]
+    }
+   },
+   "status": "blocked",
+   "blocker": "model_rate_limit: exhausted: max attempts (4) reached | nrouter.ai/workspaces/default/byok), or route to another provider with provider routing: https://openrouter.ai/docs/features/provider-routing.\\\"}},\\\"user_id\\\":\\\"user_<id>\\\"}\"}}}"
+  }
+ ],
+ "summary": [
+  {
+   "mode": "live",
+   "scenario": "smoke_swarm",
+   "workers": 1,
+   "n": 1,
+   "success_rate": 0.0,
+   "ok": 0,
+   "failed": 1,
+   "blocked": 0,
+   "p50_s": 100.173,
+   "p95_s": 100.173,
+   "mean_retries": 3.0,
+   "note": "insufficient for conclusions (n<5)"
+  },
+  {
+   "mode": "live",
+   "scenario": "smoke_swarm",
+   "workers": 3,
+   "n": 1,
+   "success_rate": 0.0,
+   "ok": 0,
+   "failed": 0,
+   "blocked": 1,
+   "p50_s": 59.326,
+   "p95_s": 59.326,
+   "mean_retries": 9.0,
+   "note": "insufficient for conclusions (n<5)"
+  }
+ ]
+}

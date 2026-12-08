@@ -65,7 +65,9 @@ class StoreTests(unittest.TestCase):
             store.update_task(task,model="opencode/beam-free",input_tokens=20,output_tokens=8)
             store.record_review(task,accepted=True,rework=False)
             stats=store.model_stats()
-            self.assertEqual(stats["opencode/beam-free"],{"reviewed":1,"accepted":1,"rework":0,"tokens":28})
+            entry=stats["opencode/beam-free"]
+            self.assertEqual({key:entry[key] for key in ("reviewed","accepted","rework","tokens")},{"reviewed":1,"accepted":1,"rework":0,"tokens":28})
+            self.assertEqual(entry["tokens_per_success"],28)
 
     def test_task_records_deterministic_validation_modules(self):
         with tempfile.TemporaryDirectory() as folder:
