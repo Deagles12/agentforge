@@ -1,5 +1,19 @@
 # Progress
 
+## AgentForge 2.0 - stage A
+
+Done:
+- AF-01 consent policy at policy level: one check for native, standalone MCP and CLI, explicit per-project consent, re-validated before every attempt (W17, W20, W24).
+- AF-03/AF-04 worker recovery and coordinator handoff (state in SQLite, policy in `recovery.py`).
+- MCP/native recovery surface: status recovery view, `agentforge_wait`, `agentforge_cancel_task`, `idempotency_key`, paged `agentforge_result` with untracked files, cooldown-aware `agentforge_recommend`; skills and coordinator guide updated.
+- W01-W11 and W21-W24 are covered by tests (W17, W18, W20, W22, W24 in `tests/test_policy_entrypoints.py`).
+
+Not done:
+- AF-02 real filesystem isolation of workers and test execution. Git worktrees are not a sandbox.
+- W12-W16 and W19 are not covered yet; W17, W18 and W20 are covered only at the entrypoint level described above.
+- The cooldown registry is in memory only and is lost on restart.
+- Stages B-E are not started.
+
 ## Native integration
 
 - The local service owns project-bound native worker queues. The stdio bridge forwards MCP calls without spawning a coordinator. The browser is optional.

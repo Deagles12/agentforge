@@ -77,7 +77,9 @@ def main():
         tools = TOOLS + [
             {'name':'agentforge_result',
              'description':'Read a worker diff, changed paths and validation in this session or a closed native session of this project.',
-             'inputSchema':{'type':'object','properties':{'task_id':{'type':'string'}},'required':['task_id']}},
+             'inputSchema':{'type':'object','properties':{'task_id':{'type':'string'},
+                 'offset':{'type':'integer','minimum':0,'default':0},
+                 'limit':{'type':'integer','minimum':1,'maximum':64000,'default':16000}},'required':['task_id']}},
             {'name':'agentforge_review_queue',
              'description':'List up to 50 results awaiting review from closed native sessions of the bound project.',
              'inputSchema':{'type':'object','properties':{}}},
@@ -103,6 +105,9 @@ def main():
     if args.command=="enqueue":
         root=args.project or get_project()
         if not root:raise SystemExit("No project selected. Run: agentforge project <git-repository>")
+        from .policy import delegation_denied
+        denied=delegation_denied(root)
+        if denied:raise SystemExit(denied)
         print(service(root).enqueue(args.title,args.prompt));return
 
 

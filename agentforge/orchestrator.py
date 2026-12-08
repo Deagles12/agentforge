@@ -132,7 +132,8 @@ class AgentForge:
         self.delegation_check: Callable[[], str | None] | None = None
 
     def enqueue(self, title: str, prompt: str, depends_on: list[str] | None = None,
-                context: str = "", files: list[str] | None = None, tests: list[str] | None = None) -> str:
+                context: str = "", files: list[str] | None = None, tests: list[str] | None = None,
+                idempotency_key: str | None = None) -> str:
         if not title.strip() or not prompt.strip():
             raise ValueError("Task title and prompt are required")
         if SECRET_PATTERN.search(prompt) or SECRET_PATTERN.search(context) or any(redact(v) != v for v in (title, prompt, context)):
@@ -150,7 +151,7 @@ class AgentForge:
             safe_files.append(raw.replace("\\","/"))
         test_modules=validate_test_modules(tests or [])
         return self.store.add_task(title.strip()[:160], prompt.strip()[:4000], depends_on, context.strip()[:4000], safe_files,test_modules,
-                                   run_id=self.run_id)
+                                   run_id=self.run_id, idempotency_key=idempotency_key)
 
     def start(self) -> None:
         with self._scheduler_lock:

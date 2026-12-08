@@ -12,13 +12,16 @@ import time
 
 from .config import Settings, is_within, validate_workspace
 from .credentials import redact
+from .db import TERMINAL
+from .policy import delegation_denied, load_global
 from .providers import discover_models
 from .routing import rank_models, recommend_route
 from .runtime import project_settings, service
 from .workspace import default_path
 
 
-RATE_LIMIT_COOLDOWN = 3600
+MAX_WAIT = 25
+RESULT_LIMIT = 16000
 IDLE_EXIT = 1800
 NATIVE_RUN_PROMPT = 'Native MCP session'
 REVIEWABLE_STATES = ('completed', 'validation_failed')
@@ -46,6 +49,35 @@ def start_service(port):
             pass
         time.sleep(0.3)
     raise ValueError('AgentForge service did not start; run Start-AgentForge.cmd --no-open --debug to see why.')
+
+
+def status_view(agent, run_id=None):
+    tasks = agent.store.tasks(50,run_id=run_id)
+    for task in tasks:
+        task['recovery'] = agent.recovery_view(task['id'])
+    return {'tasks':tasks,
+            'recovery_active':sum(t['recovery']['status'] not in TERMINAL and
+                                  (t['recovery']['status']=='retry_wait' or t['recovery']['attempt']>1) for t in tasks),
+            'coordinator_may_take':[t['id'] for t in tasks if t['recovery']['fallback_allowed']]}
+
+
+def wait_tasks(agent, task_ids, timeout, run_id=None):
+    """Bounded long poll: returns when any watched task is terminal or after min(timeout, MAX_WAIT) seconds."""
+    if isinstance(timeout,bool) or not isinstance(timeout,(int,float)):
+        raise ValueError('timeout_seconds must be a number')
+    if task_ids is not None and (not isinstance(task_ids,list) or len(task_ids)>50 or not all(isinstance(i,str) for i in task_ids)):
+        raise ValueError('task_ids must be a list of up to 50 task ids')
+    store = agent.store
+    ids = task_ids or [t['id'] for t in store.tasks(50,run_id=run_id) if t['status'] not in TERMINAL]
+    deadline = time.monotonic()+min(MAX_WAIT,max(0,timeout))
+    while True:
+        rows = [store.task(i) for i in ids]
+        done = any(row['status'] in TERMINAL for row in rows)
+        if done or not ids or time.monotonic()>=deadline:
+            break
+        time.sleep(min(0.5,max(0,deadline-time.monotonic())))
+    return {'tasks':[{**{k:row[k] for k in ('id','title','status','model','error')},'recovery':agent.recovery_view(row['id'])}
+                     for row in rows],'timed_out':bool(ids) and not done}
 
 
 class NativeGateway:
@@ -77,6 +109,7 @@ class NativeGateway:
                         worker_models=selected.worker_models, worker_fallbacks=selected.worker_fallbacks,
                         worker_names=selected.worker_names, worker_roles=selected.worker_roles)
                 agent.openrouter_only = True
+                agent.delegation_check = lambda: delegation_denied(root,global_settings=self._global())
                 model = args.get('model') if client == 'openrouter' else None
                 if not isinstance(model,str) or not re.fullmatch(r'openrouter/[a-zA-Z0-9_.:/-]{1,149}:free',model):
                     model = None
@@ -88,41 +121,64 @@ class NativeGateway:
                 raise ValueError('Call agentforge_set_project with the current Git root first.')
         return self._call(bound,name,args)
 
+    def _global(self):
+        return getattr(self.dashboard.agent,'settings',None) or load_global()
+
     def _call(self, agent, name, args):
-        settings = project_settings(agent.workspace)
-        mode = self.dashboard.agent.settings.native_mode
-        approved = self.dashboard.agent.settings.openrouter_consent is True and settings.openrouter_consent is True
+        glob = self._global()
+        mode = glob.native_mode
+        denied = delegation_denied(agent.workspace,global_settings=glob)
         if name == 'agentforge_recommend':
             route = recommend_route(args['prompt'],independent=args.get('independent',False),
                                     complexity=args.get('complexity'),risk=args.get('risk'))
-            if mode=='direct' or not approved:
-                return {'route':'script' if route['route']=='script' else 'codex',
-                        'reason':'Direct mode or free OpenRouter worker access is disabled.'}
-            if route['route'] not in ('script',) and agent.store.rate_limited_since(time.time()-RATE_LIMIT_COOLDOWN):
-                return {'route':'codex','limited':True,
-                        'reason':'Free OpenRouter workers hit a rate limit recently; use local subagents.'}
+            if denied:
+                return {'route':'script' if route['route']=='script' else 'codex','reason':denied}
+            cooldowns = agent.cooldowns.snapshot()
+            busy = [t['id'] for t in agent.store.tasks(100) if t['status'] in ('retry_wait','starting','running')]
+            extra = {'cooldowns':cooldowns,'recovery_active':status_view(agent,agent.run_id)['recovery_active']}
+            if busy:
+                extra['note'] = f'Tasks {busy} are still being handled by workers (retries are automatic); do not duplicate them locally.'
+            opened = {key for key,value in cooldowns.items() if value['state']=='open'}
+            if route['route']!='script' and (opened or route['route']=='trial'):
+                models,_ = discover_models()
+                keys = [f'model:{m.id}' for m in models if m.provider=='openrouter' and m.free]
+                if 'account:openrouter' in opened or (keys and all(key in opened for key in keys)):
+                    return {'route':'codex','limited':True,**extra,
+                            'reason':'All free OpenRouter models are cooling down after rate limits; use local subagents.'}
             if route['route']!='trial':
-                return route
-            models,_ = discover_models()
+                return {**route,**extra}
             ranked = rank_models([model for model in models if model.provider=='openrouter'],agent.store.model_stats())
             if not ranked:
-                return {'route':'codex','reason':'No free OpenRouter models discovered.'}
+                return {'route':'codex','reason':'No free OpenRouter models discovered.',**extra}
             best = ranked[0]
             candidate = recommend_route(args['prompt'],independent=args.get('independent',False),
                 complexity=args.get('complexity'),risk=args.get('risk'),
                 accepted_rate=best['accepted_rate'],samples=best['reviewed'])
-            return {**candidate,'mode':mode}
+            return {**candidate,'mode':mode,**extra}
         if name == 'agentforge_models':
             models,error = discover_models()
             return {'models':rank_models([model for model in models if model.provider=='openrouter'],agent.store.model_stats()),'error':error}
-        if name in ('agentforge_enqueue','agentforge_start') and (not approved or mode=='direct'):
-            raise ValueError('Free worker access is disabled for this project.')
+        if name in ('agentforge_enqueue','agentforge_start') and denied:
+            raise ValueError(denied)
         if name == 'agentforge_enqueue':
+            key = args.get('idempotency_key')
+            if key is not None and (not isinstance(key,str) or not 0<len(key)<=128):
+                raise ValueError('idempotency_key must be a string of 1-128 characters')
             return {'task_id':agent.enqueue(args['title'],args['prompt'],args.get('depends_on'),
-                                           args.get('context',''),args.get('files',[]),args.get('tests',[]))}
+                                           args.get('context',''),args.get('files',[]),args.get('tests',[]),idempotency_key=key)}
         if name == 'agentforge_status':
-            return {'project':str(agent.workspace),'run_id':agent.run_id,
-                    'tasks':agent.store.tasks(50,run_id=agent.run_id)}
+            return {'project':str(agent.workspace),'run_id':agent.run_id,**status_view(agent,agent.run_id)}
+        if name == 'agentforge_wait':
+            ids = args.get('task_ids')
+            for task_id in ids if isinstance(ids,list) else ():
+                if not isinstance(task_id,str) or agent.store.task(task_id)['run_id'] != agent.run_id:
+                    raise ValueError('Task must belong to this session.')
+            return wait_tasks(agent,ids,args.get('timeout_seconds',20),agent.run_id)
+        if name == 'agentforge_cancel_task':
+            if agent.store.task(args['task_id'])['run_id'] != agent.run_id:
+                raise ValueError('Task must belong to this session.')
+            return {'task_id':args['task_id'],'status':agent.cancel_task(args['task_id']),
+                    'recovery':agent.recovery_view(args['task_id'])}
         if name == 'agentforge_review_queue':
             return {'tasks':agent.store.pending_native_reviews(NATIVE_RUN_PROMPT, REVIEWABLE_STATES)}
         if name == 'agentforge_start':
@@ -152,15 +208,23 @@ class NativeGateway:
             return {'integrated':True}
         if name == 'agentforge_result':
             root = Path(task['worktree']).resolve() if task['worktree'] else None
+            recovery = agent.recovery_view(task['id'])
             if root and root.is_dir() and is_within(root,agent.worktrees):
+                offset, limit = args.get('offset',0), args.get('limit',RESULT_LIMIT)
+                if any(isinstance(v,bool) or not isinstance(v,int) for v in (offset,limit)) or offset<0 or not 0<limit<=64000:
+                    raise ValueError('offset must be >= 0 and limit within 1-64000')
                 base = task['base_commit']
                 target = base if base and re.fullmatch('[a-f0-9]{40,64}',base) else 'HEAD'
+                subprocess.run(['git','-C',str(root),'add','-N','.'],capture_output=True,timeout=30,check=True)  # show new files in the diff
                 diff = subprocess.run(['git','-C',str(root),'diff','--no-ext-diff','--no-textconv',target,'--'],
                     capture_output=True,encoding='utf-8',errors='replace',timeout=10,check=True)
                 files = subprocess.run(['git','-C',str(root),'status','--short','--untracked-files=all'],
                     capture_output=True,encoding='utf-8',errors='replace',timeout=10,check=True)
-                return {'task':task,'diff':redact(diff.stdout[:16000]),'files':redact(files.stdout[:8000])}
-            return {'task':task}
+                text = redact(diff.stdout)
+                end = offset+limit
+                return {'task':task,'diff':text[offset:end],'files':redact(files.stdout[:8000]),'truncated':end<len(text),
+                        'next_offset':end if end<len(text) else None,'recovery':recovery}
+            return {'task':task,'recovery':recovery}
         raise ValueError('Unknown native tool.')
 
     def summaries(self):

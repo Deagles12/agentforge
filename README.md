@@ -92,7 +92,7 @@ From the AgentForge repository, register the client integration:
 
 Install only the clients you want to use. Sign in with `codex login` or `claude auth login` as appropriate.
 
-Allow delegation for a trusted Git project:
+Allow delegation for a trusted Git project (required once per project, see [Project consent](#project-consent-breaking-change)):
 
 ```powershell
 python -m agentforge.cli project-consent D:\git\my-project allow
@@ -173,6 +173,43 @@ Use the optional **New task** form for a dashboard-managed Codex or Claude Code 
 For a simple smoke test, submit: `Create hello.txt containing AgentForge works and verify its contents.`
 
 For normal work on existing repositories, use native integration instead of copying your project into the standalone workspace.
+
+## Project consent (breaking change)
+
+Sending a project's code to external models now needs **explicit per-project consent**. The old default (consent on unless disabled) was removed:
+
+```powershell
+python -m agentforge.cli project-consent D:\git\my-project allow   # one time per repository
+python -m agentforge.cli project-consent D:\git\my-project revoke
+```
+
+- Delegation is allowed only when the global setting `openrouter_consent` is on, the mode is not Direct, and `<project>/.agentforge/settings.json` contains `"openrouter_consent": true`. A missing file or key means denied.
+- One policy (`agentforge/policy.py`) is used by the native gateway, the standalone MCP server and `agentforge.cli enqueue`. The scheduler re-checks it before every attempt, so revoking consent stops new calls and retries immediately.
+- The `Settings.openrouter_consent` dataclass default is still `True`; only the explicit value in the project's settings file counts.
+- Git worktrees are **not** a security sandbox: a worker process can still reach files outside its worktree with your user rights. Real isolation (AF-02) is not done yet; only delegate projects you are willing to expose to the worker model.
+
+## Worker recovery
+
+Failed worker attempts are retried and switched to other free models automatically; state is stored in SQLite (`attempts` rows, task `status`, `owner`). The policy comes from `RecoveryPolicy` in `agentforge/recovery.py` and can be overridden with a `recovery` object in `settings.json`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `max_attempts` | 4 | Attempts per task across all models |
+| `same_model_retries` | 1 | Extra tries on the same model before switching |
+| `backoff` | 3, 8, 15 s | Delay before the next attempt (last value repeats) |
+| `jitter` | 0.2 | Random spread of the delay, 0..1 |
+| `startup_timeout` | 60 s | No first worker event |
+| `idle_timeout` | 180 s | No output while running |
+| `exec_timeout` | 900 s | Total time of one attempt |
+| `recovery_budget` | 300 s | Time since the first failure before giving up |
+| `cooldown_seconds` | 600 s | Model cooldown after a rate limit without `retry-after` |
+
+Task statuses: `queued`, `starting`, `running`, `testing`, `retry_wait` (next attempt scheduled, see `next_retry_at`), `completed`, `validation_failed`, `recovery_exhausted`, `failed`, `cancelled`, `blocked`.
+
+- **Cooldowns and circuit breaker.** A rate-limited or unavailable model is skipped (`model:<id>` circuit open) until its cooldown ends; then one probe attempt is allowed (half-open). A global quota error opens `account:openrouter`. `agentforge_recommend` reports `limited: true` only when every discovered free model is cooling down.
+- **Handoff to the coordinator.** When recovery gives up the task becomes `recovery_exhausted` with `owner: coordinator`, `fallback_allowed: true` and a `fallback_reason`. Only then should the coordinator redo it locally. Auth and fatal configuration errors are not retried; tell the user. Partial worktrees of failed attempts are kept and listed in the `recovery.attempts` of `agentforge_result`.
+- **MCP surface.** `agentforge_status` adds a `recovery` view per task, `recovery_active` and `coordinator_may_take`. `agentforge_wait` is a bounded long poll (max 25 s), `agentforge_cancel_task` cancels a task, `agentforge_enqueue` accepts `idempotency_key` so a repeated request returns the same task, and `agentforge_result` pages the diff with `offset`/`limit` and includes new untracked files.
+- **Known limits.** The cooldown registry is in memory: it is per service process and lost on restart. Stage B-E items (see [PROGRESS.md](PROGRESS.md)) are not implemented.
 
 ## Files, permissions, and privacy
 

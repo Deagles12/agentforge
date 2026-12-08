@@ -1,5 +1,12 @@
 # Changelog
 
+## AgentForge 2.0 - stage A
+
+- Breaking: external-model delegation needs explicit per-project consent (`project-consent <repo> allow`); the implicit default-on was removed. One policy (`agentforge/policy.py`) covers the native gateway, standalone MCP server and CLI, and is re-checked before every worker attempt.
+- Automatic worker recovery: retries, model switching, per-model cooldowns and circuit breaker, `retry_wait` and `recovery_exhausted` statuses with an explicit handoff to the coordinator.
+- MCP: `agentforge_status` recovery view, `recovery_active`, `coordinator_may_take`; new `agentforge_wait` and `agentforge_cancel_task`; `idempotency_key` on `agentforge_enqueue`; paged `agentforge_result` that includes untracked files; `agentforge_recommend` uses per-model cooldowns instead of a one-hour global block.
+- Skills and coordinator guide describe worker-first recovery. Git worktrees are still not a security sandbox.
+
 ## Unreleased
 
 - Added an authenticated loopback gateway for native Codex and Claude Code MCP clients, project-scoped session binding and worker result retrieval.
