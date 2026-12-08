@@ -152,15 +152,29 @@ class Dashboard:
         except (OSError, ValueError, TypeError, AttributeError):
             return RecoveryPolicy().max_attempts
 
+    def activity(self, root: Path, key: str):
+        """Cheap per-project counts: only projects that already have a state DB, 1s lock timeout, errors skipped."""
+        try:
+            if self.agent and self.project and key == norm(self.project):
+                return self.agent.store.activity()
+            file = root/'.agentforge'/'state.sqlite3'
+            if not file.is_file():
+                return 0,None
+            db = sqlite3.connect(f'{file.as_uri()}?mode=ro',uri=True,timeout=1)
+            try:
+                return (db.execute("SELECT COUNT(*) FROM tasks WHERE status IN ('starting','running','testing','retry_wait')").fetchone()[0],
+                        db.execute('SELECT MAX(at) FROM events').fetchone()[0])
+            finally:
+                db.close()
+        except (OSError, ValueError, sqlite3.Error, AttributeError):
+            return 0,None
+
     def projects(self) -> list:
         live = {norm(root) for root in list(self.native.hubs)}
         result = []
         for key,root in self.roots().items():
             default = bool(self.project) and key == norm(self.project)
-            try:
-                active,seen = self.ctx(str(root)).store.activity()
-            except (UnknownProject, sqlite3.Error, AttributeError):
-                active,seen = 0,None
+            active,seen = self.activity(root,key)
             result.append({'root':str(root),'name':root.name,'active':default or key in live,
                            'tasks_active':active,'last_seen':seen,'default':default})
         return sorted(result,key=lambda row:not row['default'])

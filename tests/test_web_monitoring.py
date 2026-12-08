@@ -36,6 +36,7 @@ class MonitoringBase(unittest.TestCase):
     def project(self, name, register=True):
         root = self.tmp / name
         store = Store(root / '.agentforge' / 'state.sqlite3')
+        (root / '.git').mkdir()
         if register:
             projects.register(root)
         return root.resolve(), store
@@ -87,6 +88,16 @@ class ProjectsTests(MonitoringBase):
         self.assertIsNotNone(roots[str(other)]['last_seen'])
         self.assertFalse(roots[str(other)]['active'])
         self.assertNotIn(str(stray), roots)
+
+    def test_listing_stays_fast_with_many_dead_entries(self):
+        reg = self.tmp / 'reg' / 'projects.json'
+        reg.parent.mkdir(parents=True, exist_ok=True)
+        reg.write_text(json.dumps([str(self.tmp / f'dead{i}') for i in range(50)]))
+        started = time.time()
+        status, rows = self.get('/api/projects')
+        self.assertEqual(status, 200)
+        self.assertLess(time.time() - started, 2)
+        self.assertEqual([r['root'] for r in rows], [str(self.root)])
 
     def test_unknown_project_is_rejected_for_every_read_endpoint(self):
         stray, _ = self.project('stray', register=False)

@@ -754,7 +754,7 @@ class Store:
                        (row['run_id'],task_id,now,f"Attempt {row['attempts']} failed ({category}); retry at {next_retry_at}"))
         return True
 
-    def mark_recovery_exhausted(self, task_id, generation, reason, category=None) -> bool:
+    def mark_recovery_exhausted(self, task_id, generation, reason, category=None, log=None) -> bool:
         now = time.time()
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -765,6 +765,8 @@ class Store:
             db.execute("""UPDATE tasks SET status='recovery_exhausted',owner='coordinator',fallback_reason=?,
                 error_category=COALESCE(?,error_category),ended_at=?,next_retry_at=NULL,updated=? WHERE id=?""",
                        (reason,category,now,now,task_id))
+            if log:  # same transaction: a reader seeing the terminal status always sees the log line
+                db.execute("INSERT INTO logs(task_id,at,level,message) VALUES(?,?,?,?)",(task_id,now,'ERROR',log[:8000]))
         return True
 
     def request_cancel(self, task_id) -> str:

@@ -350,8 +350,8 @@ class AgentForge:
         if chosen:
             fields['worktree'] = chosen['worktree']
         self.store.update_task(task_id, generation=generation, **fields)
-        if self.store.mark_recovery_exhausted(task_id, generation, reason, category):
-            self.store.log(task_id, "ERROR", f"{reason}; local worktrees retained for inspection")
+        self.store.mark_recovery_exhausted(task_id, generation, reason, category,
+                                           log=f"{reason}; local worktrees retained for inspection")
 
     def cancel_task(self, task_id: str) -> str:
         status = self.store.request_cancel(task_id)

@@ -14,19 +14,47 @@ from .policy import delegation_denied, load_global
 from .recovery import RecoveryPolicy
 from .workspace import default_path
 
-_lock = threading.Lock()
+_lock = threading.RLock()
+
+
+MAX_PROJECTS = 64
 
 
 def registry_file() -> Path:
-    return default_path()/'.agentforge'/'projects.json'
+    override = os.environ.get('AGENTFORGE_REGISTRY')
+    return Path(override) if override else default_path()/'.agentforge'/'projects.json'
+
+
+def _write(paths: list[str]) -> None:
+    file = registry_file()
+    file.parent.mkdir(parents=True,exist_ok=True)
+    handle, temp = tempfile.mkstemp(dir=file.parent,prefix='projects.',suffix='.tmp')
+    try:
+        with os.fdopen(handle,'w',encoding='utf-8') as stream:
+            json.dump(paths,stream)
+        os.replace(temp,file)
+    except BaseException:
+        Path(temp).unlink(missing_ok=True)
+        raise
 
 
 def known() -> list[str]:
+    """Registered project roots that still exist as git repos (newest last); rewrites the file when it pruned."""
     try:
         data = json.loads(registry_file().read_text(encoding='utf-8'))
     except (OSError, ValueError):
         return []
-    return [p for p in data if isinstance(p,str)] if isinstance(data,list) else []
+    if not isinstance(data,list):
+        return []
+    raw = [p for p in data if isinstance(p,str)]
+    alive = [p for p in raw if (Path(p)/'.git').exists()][-MAX_PROJECTS:]
+    if alive != raw:
+        with _lock:
+            try:
+                _write(alive)
+            except OSError:
+                pass
+    return alive
 
 
 def register(root: Path) -> None:
@@ -35,16 +63,7 @@ def register(root: Path) -> None:
         paths = known()
         if value in paths:
             return
-        file = registry_file()
-        file.parent.mkdir(parents=True,exist_ok=True)
-        handle, temp = tempfile.mkstemp(dir=file.parent,prefix='projects.',suffix='.tmp')
-        try:
-            with os.fdopen(handle,'w',encoding='utf-8') as stream:
-                json.dump([*paths,value],stream)
-            os.replace(temp,file)
-        except BaseException:
-            Path(temp).unlink(missing_ok=True)
-            raise
+        _write([*paths,value][-MAX_PROJECTS:])
 
 
 def recover_project(root: Path, glob: Settings) -> dict:

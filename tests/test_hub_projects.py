@@ -108,7 +108,9 @@ class SharedSchedulerTests(HubBase):
         self.assertLessEqual(self.running(hub), 2)
         with self.assertRaises(ValueError):
             self.call(A, 'agentforge_cancel_task', task_id=b[0])
-        self.assertEqual(self.call(B, 'agentforge_cancel_task', task_id=b[0])['status'], self.status(hub, b[0]))
+        # a live task is only flagged by the call and turns cancelled once its worker is killed: wait, don't compare instantly
+        self.assertIn(self.call(B, 'agentforge_cancel_task', task_id=b[0])['status'], (*ACTIVE, 'cancelled'))
+        self.until(lambda: self.status(hub, b[0]) == 'cancelled')
         self.assertNotEqual(self.status(hub, b[1]), 'cancelled')
 
     def test_w12_pause_is_scoped_to_the_session(self):
@@ -219,8 +221,9 @@ class RecoveryTests(HubBase):
         self.consent(other, value=False)
         corrupt = self.tmp / 'corrupt'
         (corrupt / '.agentforge').mkdir(parents=True)
+        (corrupt / '.git').mkdir()
         (corrupt / '.agentforge' / 'state.sqlite3').write_bytes(b'not a database' * 100)
-        for path in (self.root, other, corrupt, self.tmp / 'missing'):
+        for path in (self.root, other, corrupt):
             projects.register(path)
         s1, run, ids1 = self.crashed(self.root)
         s2, _, ids2 = self.crashed(other)
@@ -228,9 +231,8 @@ class RecoveryTests(HubBase):
             result = projects.recover_all(lambda: Settings())
         launch.assert_not_called()
         by = {Path(r['project']).name: r for r in result}
-        self.assertEqual(len(result), 4)
+        self.assertEqual(len(result), 3)
         self.assertIn('error', by['corrupt'])
-        self.assertIn('error', by['missing'])
         self.assertEqual((by[self.root.name]['interrupted_runs'], by[self.root.name]['orphans']), (1, 1))
         for store, ids in ((s1, ids1), (s2, ids2)):
             self.assertEqual(store.task(ids['run_running'])['status'], 'cancelled')
@@ -260,6 +262,7 @@ class RecoveryTests(HubBase):
 class RegistryTests(HubBase):
     def test_register_is_idempotent_atomic_and_tolerant(self):
         file = projects.registry_file()
+        (self.tmp / '.git').mkdir()
         self.assertEqual(projects.known(), [])
         projects.register(self.root)
         projects.register(self.root)
@@ -274,6 +277,27 @@ class RegistryTests(HubBase):
         self.assertEqual(projects.known(), [str(self.root)])
         projects.register(self.tmp)
         self.assertEqual(projects.known(), [str(self.root), str(self.tmp.resolve())])
+
+    def test_known_prunes_dead_entries_and_caps_the_registry(self):
+        file = projects.registry_file()
+        file.parent.mkdir(parents=True, exist_ok=True)
+        gone, plain = self.tmp / 'gone', self.tmp / 'plain'
+        plain.mkdir()
+        file.write_text(json.dumps([str(gone), str(plain), str(self.root)]))
+        self.assertEqual(projects.known(), [str(self.root)])
+        self.assertEqual(json.loads(file.read_text()), [str(self.root)])
+        repos = []
+        for i in range(projects.MAX_PROJECTS + 5):
+            repo = self.tmp / f'r{i}'
+            (repo / '.git').mkdir(parents=True)
+            repos.append(str(repo))
+        file.write_text(json.dumps(repos))
+        self.assertEqual(projects.known(), repos[-projects.MAX_PROJECTS:])
+        extra = self.tmp / 'extra'
+        (extra / '.git').mkdir(parents=True)
+        projects.register(extra)
+        self.assertEqual(len(projects.known()), projects.MAX_PROJECTS)
+        self.assertEqual(projects.known()[-1], str(extra.resolve()))
 
     def test_set_project_registers_in_every_entrypoint(self):
         self.bind(A)
