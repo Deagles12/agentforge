@@ -119,22 +119,27 @@ def sample_process_tree(target, *, include_root: bool = True) -> dict[str, Any]:
 class TreeSampler:
     """Polls descendants of `root` (default: this process) so short-lived workers are not lost when they exit.
 
-    Totals are lower bounds: a child that starts and ends between two polls is missed.
+    children_peak_rss_mb is the maximum over polls of the summed CURRENT working sets of the live descendants
+    (peak concurrent memory). Working sets count shared pages once per process, so it can overstate real memory.
+    Totals are lower bounds: a child or spike between two polls is missed. CPU is the sum of per-process cpu (last seen).
     """
 
     def __init__(self, root: int | None = None, interval: float = 0.2):
         self.root = root or os.getpid()
         self.interval = interval
-        self.seen: dict[int, tuple[float, float]] = {}  # pid -> (peak working set bytes, cpu s)
+        self.cpu: dict[int, float] = {}  # pid -> cpu s
+        self.peak_ws = 0  # max over polls of summed current working set bytes
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._start = _stats(self.root)
 
     def _poll(self) -> None:
+        total = 0
         for pid in _tree(self.root):
             if pid != self.root and (s := _stats(pid)):
-                old = self.seen.get(pid, (0, 0))
-                self.seen[pid] = (max(old[0], s[1]), max(old[1], s[2]))
+                total += s[0]
+                self.cpu[pid] = max(self.cpu.get(pid, 0), s[2])
+        self.peak_ws = max(self.peak_ws, total)
 
     def _run(self) -> None:
         while not self._stop.wait(self.interval):
@@ -156,5 +161,5 @@ class TreeSampler:
         if not self._start or not end:
             return {"service_peak_rss_mb": None, "service_cpu_s": None, "children_peak_rss_mb": None, "children_cpu_s": None}
         return {"service_peak_rss_mb": round(end[1] / MB, 1), "service_cpu_s": round(end[2] - self._start[2], 2),
-                "children_peak_rss_mb": round(sum(v[0] for v in self.seen.values()) / MB, 1),
-                "children_cpu_s": round(sum(v[1] for v in self.seen.values()), 2)}
+                "children_peak_rss_mb": round(self.peak_ws / MB, 1),
+                "children_cpu_s": round(sum(self.cpu.values()), 2)}

@@ -2,6 +2,7 @@ import os
 import subprocess
 import sys
 import unittest
+from unittest import mock
 
 from agentforge.process_tree import ProcessTree
 from agentforge.resources import MB, TreeSampler, limits_from, sample_process_tree
@@ -55,6 +56,21 @@ class SampleTests(unittest.TestCase):
         r = s.result()
         self.assertGreater(r['children_peak_rss_mb'], 10)
         self.assertGreater(r['children_cpu_s'], 0.1)
+
+    @unittest.skipUnless(WIN, 'result() needs the Windows stats')
+    def test_children_peak_is_concurrent_not_sum_of_peaks(self):
+        polls = iter([{2: (100 * MB, 0, 1.0), 3: (100 * MB, 0, 0.5)}, {3: (150 * MB, 0, 0.75)}])
+        stats = {}
+        with mock.patch('agentforge.resources._tree', lambda root: [root, *stats]), \
+                mock.patch('agentforge.resources._stats', lambda pid: stats.get(pid, (MB, MB, 0.0))):
+            s = TreeSampler(root=1)
+            for _ in range(2):
+                stats.clear()
+                stats.update(next(polls))
+                s._poll()
+            r = s.result()
+        self.assertEqual(r['children_peak_rss_mb'], 200.0)
+        self.assertEqual(r['children_cpu_s'], 1.75)
 
     @unittest.skipIf(WIN, 'non-Windows behaviour')
     def test_sampler_unknown_off_windows(self):
