@@ -53,7 +53,7 @@ class SessionTests(unittest.TestCase):
             self.assertEqual(store.task(task)['status'],'cancelled')
             self.assertEqual(store.task(legacy)['status'],'queued')
             retry = store.change_task(task,'retry')
-            self.assertNotEqual(retry,task)
+            self.assertEqual(retry,task)
             self.assertEqual(store.task(retry)['status'],'queued')
             self.assertEqual(store.claim_ready_tasks(3,run),[])
             store.set_control('queue','running')

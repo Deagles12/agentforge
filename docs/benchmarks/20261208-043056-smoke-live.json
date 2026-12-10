@@ -1,0 +1,333 @@
+{
+ "mode": "smoke-live",
+ "generated": "2026-12-08T04:30:56",
+ "direct_baseline": "not measured (requires a coordinator model session)",
+ "part_a": {
+  "route": "script",
+  "route_is_script": true,
+  "structure_ok": true,
+  "model_calls": 0
+ },
+ "budget_s": 540.0,
+ "rows": [
+  {
+   "mode": "live",
+   "inference": "live OpenCode, free OpenRouter models",
+   "scenario": "smoke_swarm",
+   "workers": 1,
+   "repeat": 1,
+   "seed": 0,
+   "tasks": 5,
+   "duration_s": 215.642,
+   "ram_mb": null,
+   "cpu_s": null,
+   "success": true,
+   "checks_passed": 5,
+   "accepted_rate": 1.0,
+   "integrated_rate": 1.0,
+   "recovery_success": 1.0,
+   "fallback_rate": 0.0,
+   "ttfa_s": 0.552,
+   "attempts": 12,
+   "retries": 7,
+   "input_tokens": 1045481,
+   "output_tokens": 2574,
+   "cached_input_tokens": 982422,
+   "cache_creation_tokens": 0,
+   "cost_usd": 0.0,
+   "models": [
+    "openrouter/google/gemma-4-26b-a4b-it:free",
+    "openrouter/google/gemma-4-31b-it:free",
+    "openrouter/liquid/lfm-3-1.7b:free",
+    "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
+   ],
+   "task_states": {
+    "move4": {
+     "check_passed": true,
+     "status": "completed",
+     "attempts": 3,
+     "category": "model_rate_limit",
+     "models": [
+      "openrouter/google/gemma-4-26b-a4b-it:free",
+      "openrouter/google/gemma-4-31b-it:free",
+      "openrouter/liquid/lfm-3-1.7b:free"
+     ]
+    },
+    "move1": {
+     "check_passed": true,
+     "status": "completed",
+     "attempts": 3,
+     "category": "model_rate_limit",
+     "models": [
+      "openrouter/google/gemma-4-26b-a4b-it:free",
+      "openrouter/google/gemma-4-31b-it:free",
+      "openrouter/liquid/lfm-3-1.7b:free"
+     ]
+    },
+    "move3": {
+     "check_passed": true,
+     "status": "completed",
+     "attempts": 4,
+     "category": "model_rate_limit",
+     "models": [
+      "openrouter/liquid/lfm-3-1.7b:free",
+      "openrouter/google/gemma-4-26b-a4b-it:free",
+      "openrouter/google/gemma-4-31b-it:free",
+      "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
+     ]
+    },
+    "move5": {
+     "check_passed": true,
+     "status": "completed",
+     "attempts": 1,
+     "category": null,
+     "models": [
+      "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
+     ]
+    },
+    "move2": {
+     "check_passed": true,
+     "status": "completed",
+     "attempts": 1,
+     "category": null,
+     "models": [
+      "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
+     ]
+    }
+   },
+   "status": "ok",
+   "blocker": null
+  },
+  {
+   "mode": "live",
+   "inference": "live OpenCode, free OpenRouter models",
+   "scenario": "smoke_swarm",
+   "workers": 3,
+   "repeat": 1,
+   "seed": 0,
+   "tasks": 5,
+   "duration_s": 70.688,
+   "ram_mb": null,
+   "cpu_s": null,
+   "success": true,
+   "checks_passed": 5,
+   "accepted_rate": 1.0,
+   "integrated_rate": 1.0,
+   "recovery_success": 1.0,
+   "fallback_rate": 0.0,
+   "ttfa_s": 0.32,
+   "attempts": 16,
+   "retries": 11,
+   "input_tokens": 790600,
+   "output_tokens": 1943,
+   "cached_input_tokens": 712848,
+   "cache_creation_tokens": 0,
+   "cost_usd": 0.0,
+   "models": [
+    "openrouter/google/gemma-4-26b-a4b-it:free",
+    "openrouter/google/gemma-4-31b-it:free",
+    "openrouter/liquid/lfm-3-1.7b:free",
+    "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
+   ],
+   "task_states": {
+    "move4": {
+     "check_passed": true,
+     "status": "completed",
+     "attempts": 4,
+     "category": "model_rate_limit",
+     "models": [
+      "openrouter/google/gemma-4-26b-a4b-it:free",
+      "openrouter/google/gemma-4-31b-it:free",
+      "openrouter/liquid/lfm-3-1.7b:free",
+      "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
+     ]
+    },
+    "move1": {
+     "check_passed": true,
+     "status": "completed",
+     "attempts": 4,
+     "category": "model_rate_limit",
+     "models": [
+      "openrouter/google/gemma-4-26b-a4b-it:free",
+      "openrouter/google/gemma-4-31b-it:free",
+      "openrouter/liquid/lfm-3-1.7b:free",
+      "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
+     ]
+    },
+    "move3": {
+     "check_passed": true,
+     "status": "completed",
+     "attempts": 4,
+     "category": "model_rate_limit",
+     "models": [
+      "openrouter/google/gemma-4-26b-a4b-it:free",
+      "openrouter/google/gemma-4-31b-it:free",
+      "openrouter/liquid/lfm-3-1.7b:free",
+      "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
+     ]
+    },
+    "move5": {
+     "check_passed": true,
+     "status": "completed",
+     "attempts": 3,
+     "category": "model_rate_limit",
+     "models": [
+      "openrouter/google/gemma-4-26b-a4b-it:free",
+      "openrouter/google/gemma-4-31b-it:free",
+      "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
+     ]
+    },
+    "move2": {
+     "check_passed": true,
+     "status": "completed",
+     "attempts": 1,
+     "category": null,
+     "models": [
+      "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
+     ]
+    }
+   },
+   "status": "ok",
+   "blocker": null
+  },
+  {
+   "mode": "live",
+   "inference": "live OpenCode, free OpenRouter models",
+   "scenario": "smoke_swarm",
+   "workers": 5,
+   "repeat": 1,
+   "seed": 0,
+   "tasks": 5,
+   "duration_s": 63.416,
+   "ram_mb": null,
+   "cpu_s": null,
+   "success": false,
+   "checks_passed": 4,
+   "accepted_rate": 0.8,
+   "integrated_rate": 0.8,
+   "recovery_success": 0.8,
+   "fallback_rate": 0.2,
+   "ttfa_s": 0.376,
+   "attempts": 19,
+   "retries": 14,
+   "input_tokens": 731912,
+   "output_tokens": 2129,
+   "cached_input_tokens": 632608,
+   "cache_creation_tokens": 0,
+   "cost_usd": 0.0,
+   "models": [
+    "openrouter/google/gemma-4-26b-a4b-it:free",
+    "openrouter/google/gemma-4-31b-it:free",
+    "openrouter/liquid/lfm-3-1.7b:free",
+    "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
+   ],
+   "task_states": {
+    "move4": {
+     "check_passed": true,
+     "status": "completed",
+     "attempts": 4,
+     "category": "model_rate_limit",
+     "models": [
+      "openrouter/google/gemma-4-26b-a4b-it:free",
+      "openrouter/google/gemma-4-31b-it:free",
+      "openrouter/liquid/lfm-3-1.7b:free",
+      "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
+     ]
+    },
+    "move1": {
+     "check_passed": true,
+     "status": "completed",
+     "attempts": 4,
+     "category": "model_rate_limit",
+     "models": [
+      "openrouter/google/gemma-4-26b-a4b-it:free",
+      "openrouter/google/gemma-4-31b-it:free",
+      "openrouter/liquid/lfm-3-1.7b:free",
+      "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
+     ]
+    },
+    "move3": {
+     "check_passed": true,
+     "status": "completed",
+     "attempts": 3,
+     "category": "model_rate_limit",
+     "models": [
+      "openrouter/google/gemma-4-26b-a4b-it:free",
+      "openrouter/google/gemma-4-31b-it:free",
+      "openrouter/liquid/lfm-3-1.7b:free"
+     ]
+    },
+    "move5": {
+     "check_passed": false,
+     "status": "recovery_exhausted",
+     "attempts": 4,
+     "category": "model_rate_limit",
+     "models": [
+      "openrouter/google/gemma-4-26b-a4b-it:free",
+      "openrouter/google/gemma-4-31b-it:free",
+      "openrouter/liquid/lfm-3-1.7b:free",
+      "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
+     ]
+    },
+    "move2": {
+     "check_passed": true,
+     "status": "completed",
+     "attempts": 4,
+     "category": "model_rate_limit",
+     "models": [
+      "openrouter/google/gemma-4-26b-a4b-it:free",
+      "openrouter/google/gemma-4-31b-it:free",
+      "openrouter/liquid/lfm-3-1.7b:free",
+      "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
+     ]
+    }
+   },
+   "status": "blocked",
+   "blocker": "model_rate_limit: exhausted: max attempts (4) reached | ree_tier_per_minute\\\",\\\"remedy_hint\\\":\\\"Slow down requests to free models, or retry after the per-minute window resets.\\\",\\\"provider_name\\\":null}},\\\"user_id\\\":\\\"user_<id>\\\"}\"}}}"
+  }
+ ],
+ "summary": [
+  {
+   "mode": "live",
+   "scenario": "smoke_swarm",
+   "workers": 1,
+   "n": 1,
+   "success_rate": 1.0,
+   "ok": 1,
+   "failed": 0,
+   "blocked": 0,
+   "p50_s": 215.642,
+   "p95_s": 215.642,
+   "mean_retries": 7.0,
+   "note": "insufficient for conclusions (n<5)"
+  },
+  {
+   "mode": "live",
+   "scenario": "smoke_swarm",
+   "workers": 3,
+   "n": 1,
+   "success_rate": 1.0,
+   "ok": 1,
+   "failed": 0,
+   "blocked": 0,
+   "p50_s": 70.688,
+   "p95_s": 70.688,
+   "mean_retries": 11.0,
+   "note": "insufficient for conclusions (n<5)"
+  },
+  {
+   "mode": "live",
+   "scenario": "smoke_swarm",
+   "workers": 5,
+   "n": 1,
+   "success_rate": 0.0,
+   "ok": 0,
+   "failed": 0,
+   "blocked": 1,
+   "p50_s": 63.416,
+   "p95_s": 63.416,
+   "mean_retries": 14.0,
+   "note": "insufficient for conclusions (n<5)"
+  }
+ ]
+}

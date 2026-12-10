@@ -7,8 +7,11 @@ import http.client
 import os
 import re
 
+from .config import SECRET_PATTERN
+
 TARGET = "AgentForge/OpenRouter"
 PATTERN = re.compile(r"sk-or-v1-[A-Za-z0-9_-]{20,}")
+PEM = re.compile(r"(?is)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)")
 REDACT = re.compile(r"sk-(?:or-v1-|proj-|ant-)?[A-Za-z0-9_-]{20,}")
 
 
@@ -90,4 +93,4 @@ def save_key(key):
 
 
 def redact(text):
-    return REDACT.sub("[REDACTED KEY]", str(text))
+    return SECRET_PATTERN.sub("[REDACTED KEY]", PEM.sub("[REDACTED KEY]", REDACT.sub("[REDACTED KEY]", str(text))))
