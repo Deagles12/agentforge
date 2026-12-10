@@ -154,7 +154,7 @@ h1,h2 { font-size: 14px; }
 .agent-detail { grid-area: detail; }
 .agent-results { grid-area: results; }
 .agent-log { grid-area: journal; }
-#agent-list,#agent-history { display: grid; overflow: auto; max-height: 52vh; }
+#agent-list,#agent-history { display: grid; grid-auto-rows: max-content; align-content: start; overflow: auto; max-height: 52vh; }
 #agent-history { max-height: 30vh; }
 .agent-record { display: grid; gap: 2px; text-align: left; border-radius: 0; background: transparent; border-width: 0 0 1px; padding: 5px 6px; overflow-wrap: anywhere; }
 .agent-record[aria-pressed=true] { background: var(--bg); box-shadow: inset 2px 0 var(--good); }
@@ -513,4 +513,18 @@ kbd { font:11px Consolas,monospace; border:1px solid var(--line-strong); padding
   #launch-board .compose-actions #start { grid-column:2; justify-self:end; }
   #launch-board .compose-actions:has(#stop:not([hidden])) .quick-model { grid-column:1/-1; }
   #launch-board .compose-actions .composer-shortcut { display:none; }
+}
+
+/* Three top-level areas. Operational views share one secondary menu. */
+#nav { gap:6px; }
+#nav button { min-height:38px; }
+#execution-header { min-width:0; display:grid; gap:12px; }
+#execution-menu { display:flex; flex-wrap:wrap; gap:5px; border-bottom:1px solid var(--line); padding:0 0 8px; }
+#execution-menu button { display:inline-flex; min-height:36px; align-items:center; justify-content:center; gap:7px; white-space:nowrap; padding:4px 12px; background:transparent; border-color:transparent; color:var(--muted); }
+#execution-menu button [data-icon] { display:grid; place-items:center; }
+#execution-menu button:hover { color:var(--text); background:var(--hover); }
+#execution-menu button[aria-current=page] { color:var(--accent); background:var(--selected); border-color:var(--line-strong); font-weight:650; }
+@media (max-width:510px) {
+  #execution-menu { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
+  #execution-menu button { padding-inline:6px; }
 }

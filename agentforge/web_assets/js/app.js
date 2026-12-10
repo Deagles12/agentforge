@@ -198,13 +198,24 @@ async function loadNativeSessions() {
       : [element('small','Активних нативних сесій немає.')]));
   } finally {nativeLoading=false;}
 }
+const executionPages = new Set(['tasks','agents','console','history']);
+let lastExecutionPage = 'tasks';
+const primaryNav = [...$('nav').querySelectorAll('[data-page]')];
+const executionNav = [...$('execution-menu').querySelectorAll('[data-execution-page]')];
+function currentButton(button, current) {
+  if (current) button.setAttribute('aria-current','page');
+  else button.removeAttribute('aria-current');
+}
 function route(next, load = true) {
+  if (next === 'execution') next = lastExecutionPage;
+  const inExecution = executionPages.has(next);
+  if (inExecution) lastExecutionPage = next;
   page = next;
   $('main').dataset.view = next;
-  for (const button of $('nav').querySelectorAll('button')) {
-    if (button.dataset.page === next) button.setAttribute('aria-current','page');
-    else button.removeAttribute('aria-current');
-  }
+  $('execution-header').hidden = !inExecution;
+  const section = inExecution ? 'execution' : next;
+  primaryNav.forEach(button => currentButton(button,button.dataset.page === section));
+  executionNav.forEach(button => currentButton(button,inExecution && button.dataset.executionPage === next));
   const shown = {
     overview:['launch-board','work-status','swarm-config','compose','native-sessions','system','agents','session','recent'],
     agents:['agents','agent-inspector'],tasks:['desk','tasks'],console:splitConsole?['desk','console','tasks','split']:['desk','console'],
@@ -227,7 +238,8 @@ function route(next, load = true) {
   }
   if (next==='agents' && load) action(()=>refreshAgents(status))();
 }
-for (const button of $('nav').querySelectorAll('button')) button.onclick = () => route(button.dataset.page);
+for (const button of primaryNav) button.onclick = () => route(button.dataset.page);
+for (const button of executionNav) button.onclick = () => route(button.dataset.executionPage);
 const toggleNav = compact => {
   document.body.classList.toggle('compact',compact);
   $('nav-toggle').setAttribute('aria-expanded',String(!compact));

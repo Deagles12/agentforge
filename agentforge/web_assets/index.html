@@ -23,21 +23,22 @@
   </div>
   <span id="connection" role="status">Підключення…</span>
 </header>
-<nav id="nav" aria-label="Розділи">
-  <div class="nav-caption" aria-hidden="true">Робота</div>
-  <button data-page="overview"><span data-icon="overview" aria-hidden="true"></span><span>Огляд</span></button>
-  <button data-page="agents"><span data-icon="agents" aria-hidden="true"></span><span>Агенти</span></button>
-  <button data-page="tasks"><span data-icon="tasks" aria-hidden="true"></span><span>Завдання</span></button>
-  <button data-page="console"><span data-icon="terminal" aria-hidden="true"></span><span>Консоль</span></button>
-  <div class="nav-caption" aria-hidden="true">Простір</div>
-  <button data-page="history"><span data-icon="clock" aria-hidden="true"></span><span>Історія</span></button>
-  <button data-page="settings"><span data-icon="settings" aria-hidden="true"></span><span>Налаштування</span></button>
+<nav id="nav" aria-label="Головне меню">
+  <button data-page="overview" type="button" title="Робочий стіл" aria-current="page"><span data-icon="overview" aria-hidden="true"></span><span>Робочий стіл</span></button>
+  <button data-page="execution" type="button" title="Виконання"><span data-icon="activity" aria-hidden="true"></span><span>Виконання</span></button>
+  <button data-page="settings" type="button" title="Налаштування"><span data-icon="settings" aria-hidden="true"></span><span>Налаштування</span></button>
 </nav>
 <main id="main" tabindex="-1" data-view="overview">
   <div id="overview-heading" class="view-heading"><h1>Робочий стіл</h1></div>
-  <div class="view-heading secondary-heading" data-heading="agents"><h1>Агенти</h1><p>Стан воркерів, спроби виконання та результати.</p></div>
-  <div class="view-heading secondary-heading" data-heading="tasks"><h1>Завдання</h1><p>Пошук, черга та деталі виконання.</p></div>
-  <div class="view-heading secondary-heading" data-heading="console"><h1>Консоль</h1><p>Події координатора, воркерів і перевірок у реальному часі.</p></div>
+  <header id="execution-header" class="view-heading" hidden>
+    <h1>Виконання</h1>
+    <div id="execution-menu" role="navigation" aria-label="Розділи виконання">
+      <button id="execution-tasks" data-execution-page="tasks" type="button" aria-controls="tasks"><span data-icon="tasks"></span>Завдання</button>
+      <button id="execution-agents" data-execution-page="agents" type="button" aria-controls="agent-inspector"><span data-icon="agents"></span>Агенти</button>
+      <button id="execution-console" data-execution-page="console" type="button" aria-controls="console"><span data-icon="terminal"></span>Консоль</button>
+      <button id="execution-history" data-execution-page="history" type="button" aria-controls="history"><span data-icon="clock"></span>Історія</button>
+    </div>
+  </header>
   <p id="notice" role="status" hidden></p>
   <section id="launch-board" class="panel" aria-labelledby="launch-title">
     <h2 id="launch-title"><span class="section-icon" data-icon="launch" aria-hidden="true"></span>Нове завдання</h2>
@@ -176,7 +177,7 @@
     </section>
   </div>
   <section id="history" class="panel" hidden>
-    <div class="heading"><h1>Історія сесій</h1><button id="history-reload" type="button">Оновити</button></div>
+    <div class="heading"><h2>Історія сесій</h2><button id="history-reload" type="button">Оновити</button></div>
     <div class="row history-filters">
       <input id="history-query" type="search" maxlength="200" aria-label="Пошук за промптом або моделлю" placeholder="Пошук за промптом або моделлю">
       <select id="history-coordinator" aria-label="Координатор"><option value="">Усі координатори</option><option value="codex">Codex</option><option value="claude">Claude Code</option><option value="openrouter">OpenRouter</option></select>

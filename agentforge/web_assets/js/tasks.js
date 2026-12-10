@@ -196,7 +196,9 @@ export async function inspect(id) {
   const logs = element('button','Події завдання');
   logs.onclick = () => {
     filterEvents(id);
-    document.querySelector('[data-page=console]').click();
+    const tab = $('execution-console');
+    tab.click();
+    tab.focus();
   };
   actions.append(logs);
   if (task.worktree_available) {

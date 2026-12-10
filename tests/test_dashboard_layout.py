@@ -10,6 +10,7 @@ class Layout(HTMLParser):
         self.stack = []
         self.ids = {}
         self.pages = []
+        self.execution_pages = []
         self.duplicates = []
     def handle_starttag(self, tag, attrs):
         attr = dict(attrs)
@@ -20,6 +21,8 @@ class Layout(HTMLParser):
             self.ids[key] = (tag, [item[1] for item in self.stack])
         if "data-page" in attr:
             self.pages.append(attr["data-page"])
+        if "data-execution-page" in attr:
+            self.execution_pages.append(attr["data-execution-page"])
         if tag not in {"meta", "link", "input", "br", "hr", "img", "source", "wbr"}:
             self.stack.append((tag, key))
     def handle_endtag(self, tag):
@@ -45,8 +48,11 @@ class DashboardLayoutTests(unittest.TestCase):
             self.assertNotIn("overview-extra", self.layout.ids[name][1])
         self.assertIn("overview-extra", self.layout.ids["system"][1])
 
-    def test_navigation_keeps_operational_views_without_analytics(self):
-        self.assertEqual(self.layout.pages, ["overview", "agents", "tasks", "console", "history", "settings"])
+    def test_primary_navigation_has_exactly_three_sections(self):
+        self.assertEqual(self.layout.pages, ["overview", "execution", "settings"])
+        self.assertEqual(self.layout.execution_pages, ["tasks", "agents", "console", "history"])
+        for name in ("tasks", "agents", "console", "history"):
+            self.assertIn(name, self.layout.ids)
         for name in ("usage", "overview-charts", "secondary-charts", "overview-metrics"):
             self.assertNotIn(name, self.layout.ids)
         app = (ASSETS / "js" / "app.js").read_text(encoding="utf8")
