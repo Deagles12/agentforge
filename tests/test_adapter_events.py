@@ -1,3 +1,4 @@
+import os
 import sys
 import unittest
 from unittest.mock import patch
@@ -34,7 +35,9 @@ class AdapterEventTests(FlowBase):
         task_id = agent.store.add_task('t', 'p')
         attempt = agent.store.begin_attempt(task_id, 'm')
         script = "import time,sys\ndef p(s):\n    print(s,flush=True)\n" + body
-        process = launch_worker([sys.executable, '-c', script], self.repo, {})
+        # Windows needs SystemRoot even for an otherwise isolated child process.
+        env = {'SystemRoot': os.environ['SystemRoot']} if sys.platform == 'win32' else {}
+        process = launch_worker([sys.executable, '-c', script], self.repo, env)
         usage, total = {}, {}
         result = agent._supervise(task_id, attempt['attempt_id'], attempt['generation'], process, 'openrouter/m', usage, total,
                                   adapter or FakeAdapter())
