@@ -17,12 +17,3 @@ export function runWorkers(snapshot) {
   return unique([...(snapshot.tasks || []),...(snapshot.finished_agents || []),...(snapshot.agents || [])]
     .filter(task=>task.run_id === id));
 }
-
-export function taskStatusSlices(totals) {
-  const count = key => Math.max(0, Number(totals[key]) || 0);
-  const keys = ['queued','running','testing','retry_wait','reviewing','accepted','failed','rejected','cancelled','recovery_exhausted'];
-  const slices = keys.map(key=>[key,key==='failed' ? Math.max(0,count(key)-count('recovery_exhausted')) : count(key)]);
-  const represented = slices.reduce((total,[,value])=>total+value,0);
-  if (represented < count('total')) slices.push(['other',count('total')-represented]);
-  return slices.filter(([,value])=>value > 0);
-}

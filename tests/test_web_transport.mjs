@@ -66,10 +66,12 @@ test('console catches up after a hidden burst in one frame and then keeps visibl
   const encode = source => 'data:text/javascript;base64,' + Buffer.from(source).toString('base64');
   const api = encode(await readFile(new URL('../agentforge/web_assets/js/api.js', import.meta.url), 'utf-8'));
   const script = await readFile(new URL('../agentforge/web_assets/js/console.js', import.meta.url), 'utf-8');
-  const {connectEvents, showConsole} = await import(encode(script.replace("'./api.js'", JSON.stringify(api))));
+  const {connectEvents, recentStreamRows, showConsole} = await import(encode(script.replace("'./api.js'", JSON.stringify(api))));
   await connectEvents(() => {}, () => {});
   const send = id => source.onmessage({data:JSON.stringify({id,at:0,level:'info',source:'worker',message:'line-'+id})});
-  for (let id = 1; id <= 2500; id++) send(id);
+  source.onmessage({data:JSON.stringify({id:1,at:0,level:'warning',source:'system',message:'retry scheduled'})});
+  for (let id = 2; id <= 2500; id++) send(id);
+  assert.equal(recentStreamRows().find(row=>row.message==='retry scheduled')?.level,'warning');
   assert.equal(created, 0);
   assert.equal(frames.length, 0);
   get('console').hidden = false;

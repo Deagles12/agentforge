@@ -18,7 +18,16 @@ const maxRows = 500;
 const historyLimit = 5000;
 const list = $('events');
 
-export const recentStreamRows = () => rows.slice(-100);
+const notableTypes = new Set(['run.starting','run.running','run.completed','run.cancelled','run.failed','run.interrupted','task.changed','task.integrated']);
+const dashboardRows = new Map();
+const lastMcpRows = new Map();
+export const isDashboardEvent = row => notableTypes.has(row.type) || row.message === 'Task queued' || ['error','warning','warn'].includes(row.level);
+export const recentStreamRows = () => [...new Map([...dashboardRows.values(),...lastMcpRows.values()].map(row=>[row.id,row])).values()].sort((a,b)=>a.id-b.id);
+function remember(map,key,row) {
+  map.delete(key);
+  map.set(key,row);
+  if (map.size > 32) map.delete(map.keys().next().value);
+}
 
 function text(row) {
   const time = new Date(row.at * 1000).toLocaleTimeString('uk-UA');
@@ -101,6 +110,8 @@ function ingest(batch) {
     if (row.id <= last) continue;
     last = row.id;
     fresh.push(row);
+    if (isDashboardEvent(row)) remember(dashboardRows,JSON.stringify([row.run_id,row.task_id,row.type,row.source,row.message]),row);
+    if (row.source==='mcp') remember(lastMcpRows,row.run_id,row);
   }
   if (!fresh.length) return false;
   let inserted = fresh;

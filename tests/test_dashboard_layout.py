@@ -41,8 +41,12 @@ class DashboardLayoutTests(unittest.TestCase):
     def test_operational_controls_stay_outside_diagnostic_disclosure(self):
         for name in ("compose", "agents", "swarm-details", "pause", "recent"):
             self.assertNotIn("overview-extra", self.layout.ids[name][1])
-        for name in ("system", "overview-charts", "overview-metrics", "secondary-charts"):
-            self.assertIn("overview-extra", self.layout.ids[name][1])
+        self.assertIn("overview-extra", self.layout.ids["system"][1])
 
-    def test_navigation_preserves_all_seven_views(self):
-        self.assertEqual(self.layout.pages, ["overview", "agents", "tasks", "console", "usage", "history", "settings"])
+    def test_navigation_keeps_operational_views_without_analytics(self):
+        self.assertEqual(self.layout.pages, ["overview", "agents", "tasks", "console", "history", "settings"])
+        for name in ("usage", "overview-charts", "secondary-charts", "overview-metrics"):
+            self.assertNotIn(name, self.layout.ids)
+        app = (ASSETS / "js" / "app.js").read_text(encoding="utf8")
+        for request in ("loadOverview(", "api('usage", "api('coordinator-usage"):
+            self.assertNotIn(request, app)

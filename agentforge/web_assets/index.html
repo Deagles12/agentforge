@@ -25,8 +25,7 @@
   <button data-page="agents"><span data-icon="agents" aria-hidden="true"></span><span>Агенти</span></button>
   <button data-page="tasks"><span data-icon="tasks" aria-hidden="true"></span><span>Завдання</span></button>
   <button data-page="console"><span data-icon="terminal" aria-hidden="true"></span><span>Консоль</span></button>
-  <div class="nav-caption" aria-hidden="true">Аналітика</div>
-  <button data-page="usage"><span data-icon="usage" aria-hidden="true"></span><span>Використання</span></button>
+  <div class="nav-caption" aria-hidden="true">Архів</div>
   <button data-page="history"><span data-icon="clock" aria-hidden="true"></span><span>Історія</span></button>
   <div class="nav-caption" aria-hidden="true">Керування</div>
   <button data-page="settings"><span data-icon="settings" aria-hidden="true"></span><span>Налаштування</span></button>
@@ -123,33 +122,13 @@
     <ol id="overview-events"></ol>
   </section>
   <details id="overview-extra" class="overview-extra">
-    <summary><span data-icon="usage"></span> Діагностика та статистика</summary>
+    <summary><span data-icon="settings"></span> Діагностика</summary>
     <div class="diagnostic-stack">
   <section id="system" class="panel">
     <div class="heading"><h2>Стан системи</h2><div class="row"><span id="system-state" role="status">Перевірка…</span><small id="system-readiness"></small></div></div>
     <div id="system-components" class="system-components"></div>
     <div id="queue-component"></div>
     <dialog id="component-dialog"><form method="dialog" class="heading"><h2 id="component-name"></h2><button>Закрити</button></form><div id="component-detail"></div><button id="component-check">Перевірити компоненти</button></dialog>
-  </section>
-  <section id="overview-metrics" aria-label="Показники">
-    <div class="heading overview-filter"><h2>Показники</h2><select id="overview-period" aria-label="Період статистики"><option value="session">Поточна сесія</option><option value="today">Сьогодні</option><option value="week">Останні 7 днів</option><option value="month">Останні 30 днів</option><option value="all">Весь час</option></select></div>
-    <div class="metrics">
-      <div>Воркери зараз<strong id="workers">—</strong></div><div>Завершено / усі<strong id="counts">—</strong></div>
-      <div>Прийнято<strong id="accepted-total">—</strong></div><div>Помилки<strong id="failed-total">—</strong></div>
-      <div>Токени · вхід / вихід<strong id="tokens">—</strong><div id="token-sparkline" class="sparkline"></div></div><div>Витрати воркерів<strong id="cost">—</strong></div>
-      <div>Тривалість сесії<strong id="session-duration">—</strong></div>
-      <div>Очікують повтор<strong id="retrying-total">—</strong></div><div>Спроби вичерпано<strong id="exhausted-total">—</strong></div>
-    </div>
-  </section>
-  <section id="overview-charts" aria-label="Основні діаграми">
-    <section class="panel"><h2>Стан завдань</h2><div id="task-chart"></div></section>
-    <section class="panel"><div class="heading"><h2>Використання токенів</h2><div class="row"><select id="token-provider" aria-label="Джерело токенів"><option value="">Усі джерела</option><option value="codex">Codex</option><option value="claude">Claude Code</option><option value="openrouter">OpenRouter</option></select><select id="token-kind" aria-label="Метрика"><option value="total">Усі токени</option><option value="input_tokens">Вхідні</option><option value="output_tokens">Вихідні</option><option value="cached_input_tokens">Читання кешу</option><option value="cache_creation_tokens">Запис у кеш</option><option value="cost_usd">Вартість</option></select></div></div><div class="row"><select id="token-model" aria-label="Модель"><option value="">Усі моделі</option></select><select id="token-agent" aria-label="Агент"><option value="">Усі агенти</option></select></div><div id="token-chart"></div><small id="token-updated"></small></section>
-  </section>
-  <section id="secondary-charts" aria-label="Додаткові діаграми">
-    <section class="panel"><h2>Навантаження воркерів</h2><div id="worker-chart"></div></section>
-    <section class="panel"><h2>Ефективність моделей</h2><div id="model-chart"></div></section>
-    <section class="panel"><h2>Витрати за сесіями та моделями</h2><div id="cost-chart"></div></section>
-    <section class="panel"><h2>Використання за моделями</h2><div id="usage-by-model"></div></section>
   </section>
     </div>
   </details>
@@ -183,7 +162,6 @@
       <section id="inspector" hidden aria-label="Деталі завдання"></section>
     </section>
   </div>
-  <section id="usage" class="panel" hidden><div class="heading"><h1>Використання</h1><div class="row"><input id="usage-task" aria-label="ID завдання" placeholder="ID завдання"><input id="usage-attempt" aria-label="Спроба (номер або ID)" placeholder="Спроба" size="8"><select id="usage-run" aria-label="Сесія для аналітики"></select></div></div><div id="usage-body"></div></section>
   <section id="history" class="panel" hidden>
     <div class="heading"><h1>Історія сесій</h1><button id="history-reload" type="button">Оновити</button></div>
     <div class="row history-filters">

@@ -33,10 +33,3 @@ test('session totals use the current run and preserve separate retry outcomes', 
   assert.deepEqual(result.map(task=>task.status).sort(),['recovery_exhausted','retry_wait','running']);
   assert.deepEqual(runWorkers({...snapshot,run:{id:null}}),[]);
 });
-
-test('task chart covers pending retries and does not double-count exhausted tasks', async () => {
-  const {taskStatusSlices} = await import('../agentforge/web_assets/js/topology.js');
-  const result = taskStatusSlices({total:5,queued:1,running:1,retry_wait:1,failed:2,recovery_exhausted:1});
-  assert.deepEqual(Object.fromEntries(result.map(([key,count])=>[key,count])),
-    {queued:1,running:1,retry_wait:1,failed:1,recovery_exhausted:1});
-});
