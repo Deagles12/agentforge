@@ -46,6 +46,23 @@ class ProviderTests(unittest.TestCase):
 
 
 class StoreTests(unittest.TestCase):
+    def test_run_stages_counts_all_retries_and_exhausted_attempts_in_one_run(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store(Path(folder) / "state.db")
+            for index, (run_id, status) in enumerate([
+                ("current", "retry_wait"), ("current", "retry_wait"),
+                ("current", "recovery_exhausted"), ("current", "queued"),
+                ("other", "retry_wait"), ("other", "recovery_exhausted"),
+            ]):
+                task = store.add_task(f"task {index}", "fixture", run_id=run_id)
+                store.update_task(task, status=status)
+            stages = store.run_stages("current")
+            self.assertEqual(stages["tasks"], 4)
+            self.assertEqual(stages["retry_wait"], 2)
+            self.assertEqual(stages["recovery_exhausted"], 1)
+            no_tasks = store.run_stages("empty")
+            self.assertEqual((no_tasks["retry_wait"], no_tasks["recovery_exhausted"]), (0, 0))
+
     def test_task_dependencies_reject_cycles_and_usage_is_not_invented(self):
         with tempfile.TemporaryDirectory() as folder:
             store = Store(Path(folder) / "state.db")

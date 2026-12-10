@@ -23,7 +23,8 @@ export const projectQuery = () => project ? 'project=' + encodeURIComponent(proj
 const meta = name => document.querySelector(`meta[name="agentforge-${name}"]`)?.content || '';
 const token = meta('token');
 export const streamTicket = meta('stream');
-export async function api(path, data) {
+const inFlight = new Map();
+export function api(path, data) {
   const options = data === undefined ? {headers: {'X-AgentForge-Token': token}} : {
     method: 'POST',
     headers: {'X-AgentForge': 'dashboard', 'Content-Type': 'application/json'},
@@ -32,10 +33,21 @@ export async function api(path, data) {
   };
   // POST routes match the raw path, so only reads carry project=
   const scoped = data === undefined && project ? path + (path.includes('?') ? '&' : '?') + projectQuery() : path;
-  const response = await fetch('/api/' + scoped, options);
-  const result = await response.json().catch(() => ({}));
-  if (!response.ok) throw Object.assign(Error(result.error || 'Не вдалося виконати запит.'), {status: response.status});
-  return result;
+  // A write may change any read. Never join a request that pre-dates it.
+  if (data !== undefined) inFlight.clear();
+  else if (inFlight.has(scoped)) return inFlight.get(scoped);
+  const request = (async () => {
+    const response = await fetch('/api/' + scoped, options);
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw Object.assign(Error(result.error || 'Не вдалося виконати запит.'), {status: response.status});
+    return result;
+  })();
+  if (data === undefined) {
+    inFlight.set(scoped, request);
+    const release = () => { if (inFlight.get(scoped) === request) inFlight.delete(scoped); };
+    request.then(release, release);
+  }
+  return request;
 }
 export function action(fn) {
   return async () => {

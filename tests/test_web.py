@@ -193,7 +193,7 @@ class WebTests(unittest.TestCase):
             conn.close()
 
     def test_assets_and_empty_state(self):
-        for path, snippet in [("/", b"AgentForge"), ("/app.js", b"textContent"), ("/app.css", b"color-scheme")]:
+        for path, snippet in [("/", b"AgentForge"), ("/app.js", b"textContent"), ("/js/topology.js", b"topologyWorkers"), ("/app.css", b"color-scheme")]:
             status, body = self.request("GET", path)
             self.assertEqual(status, 200)
             self.assertIn(snippet, body)

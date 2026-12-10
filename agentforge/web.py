@@ -47,7 +47,7 @@ ASSETS = Path(__file__).with_name("web_assets")
 STATIC = {'/': ('index.html','text/html'), '/app.css': ('app.css','text/css'),
           '/app.js': ('js/app.js','text/javascript')}
 STATIC.update({'/js/' + name: ('js/' + name,'text/javascript')
-               for name in ('app.js','api.js','console.js','tasks.js','overview.js','agents.js','icons.js','history.js')})
+               for name in ('app.js','api.js','console.js','tasks.js','overview.js','agents.js','icons.js','history.js','topology.js')})
 
 
 STREAM_SECONDS, HEARTBEAT_SECONDS, STORE_CACHE, PRUNE_SECONDS = 25, 15, 16, 3600

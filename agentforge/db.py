@@ -521,6 +521,8 @@ class Store:
                 COALESCE(SUM(validation_status='passed'),0) AS tests_passed,
                 COALESCE(SUM(validation_status IN ('failed','timed_out')),0) AS tests_failed,
                   COUNT(CASE WHEN status='completed' THEN 1 END) AS completed,
+                COUNT(CASE WHEN status='retry_wait' THEN 1 END) AS retry_wait,
+                COUNT(CASE WHEN status='recovery_exhausted' THEN 1 END) AS recovery_exhausted,
                 COALESCE(SUM(reviewed),0) AS reviewed,COALESCE(SUM(accepted),0) AS accepted,
                 COUNT(integrated_at) AS integrated FROM tasks WHERE run_id=?''',(run_id,)).fetchone())
 

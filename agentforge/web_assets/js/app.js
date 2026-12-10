@@ -1,9 +1,9 @@
 import {icon} from './icons.js';
 import {loadHistory,historyRepeat} from './history.js';
 import {$, action, api, cost, date, details, element, getProject, notice, num, setProject} from './api.js';
-import {connectEvents} from './console.js';
+import {connectEvents, recentStreamRows, showConsole} from './console.js';
 import {loadTasks, stateLabel, taskLabel} from './tasks.js';
-import {loadOverview, renderOverviewStatus, setOverviewHealth, setOverviewStream, tickOverview} from './overview.js';
+import {loadOverview, renderRecentEvents, renderOverviewStatus, setOverviewHealth, setOverviewStream, tickOverview} from './overview.js';
 import {refreshAgents, selectAgent} from './agents.js';
 
 let page = 'overview';
@@ -152,17 +152,7 @@ function renderTopPanel() {
   const model = coordinator==='openrouter' ? openrouterModel : modelValue(coordinator);
   const text = (id,value) => { if ($(id).textContent!==value) $(id).textContent = value; };
   text('tp-coordinator',coordinatorName(coordinator)+(model?' · '+model:''));
-  text('tp-project',setup?.project || '—');
   text('tp-queue',status?.queue==='paused'?'на паузі':status?.queue ? 'працює' : '—');
-  const slots = Array.from({length:5},(_,index)=>{
-    const item = element('li',null,'slot-chip');
-    const model = workerModels[index], fallback = workerFallbacks[index];
-    item.dataset.off = String(index>=workerCount);
-    item.textContent = (index+1)+': '+(index>=workerCount?'вимкнено':(model || 'авто')+(fallback?' → '+fallback:''));
-    return item;
-  });
-  const signature = slots.map(node=>node.textContent).join('|');
-  if ($('tp-slots').dataset.signature!==signature) { $('tp-slots').dataset.signature = signature; $('tp-slots').replaceChildren(...slots); }
 }
 function renderRunStatus() {
   const run = status.run;
@@ -217,10 +207,16 @@ function route(next, load = true) {
   $('desk').classList.toggle('single',next!=='console' || !splitConsole);
   $('console-tasks').setAttribute('aria-pressed',String(splitConsole));
   if (next==='history') action(()=>loadHistory())();
-  if (next==='usage') action(loadUsage)();
+  if (next==='usage') loadUsageNow(true);
+  if (next==='console') showConsole();
   if (next==='overview') { action(()=>loadModelCatalog())(); action(()=>loadWorkerCatalog())(); }
   if (next==='tasks' || next==='console' && splitConsole) action(loadTasks)();
-  if (next==='overview' && connected) updateOverview();
+  if (next==='overview' && connected) {
+    renderOverviewStatus(status,overviewActions);
+    renderRecentEvents(recentStreamRows());
+    updateOverview(true);
+    loadNativeSessions().catch(error=>notice(error.message));
+  }
   if (next==='agents' && load) action(()=>refreshAgents(status))();
 }
 for (const button of $('nav').querySelectorAll('button')) button.onclick = () => route(button.dataset.page);
@@ -264,17 +260,27 @@ const overviewActions = {
     $('session').scrollIntoView({block:'nearest'});
   },
 };
-let overviewTimer;
+let overviewLoading = false;
+let overviewPending = false;
+let lastOverviewRefresh = -Infinity;
 let lastAgentRefresh = 0;
-function updateOverview() {
-  if (overviewTimer) return;
-  overviewTimer = setTimeout(() => {
-    overviewTimer = undefined;
-    if (page === 'overview') loadOverview().catch(error => notice(error.message));
-  },400);
+let lastNativeRefresh = 0;
+let lastUsageRefresh = 0;
+const overviewExtra = $('overview-extra');
+function updateOverview(force = false) {
+  if (page !== 'overview' || document.hidden || !overviewExtra?.open) return;
+  if (overviewLoading) { overviewPending ||= force; return; }
+  if (!force && performance.now() - lastOverviewRefresh < 2500) return;
+  lastOverviewRefresh = performance.now();
+  overviewLoading = true;
+  loadOverview().catch(error => notice(error.message)).finally(() => {
+    overviewLoading = false;
+    if (overviewPending) { overviewPending = false; updateOverview(true); }
+  });
 }
 $('open-console').onclick = () => route('console');
-$('overview-period').onchange = action(loadOverview);
+$('overview-period').onchange = () => updateOverview(true);
+overviewExtra?.addEventListener('toggle', () => updateOverview(true));
 
 let refreshAgain = false;
 async function refresh() {
@@ -289,12 +295,19 @@ async function refresh() {
     ].filter(Boolean).join(' · ')).join(' | ') : 'Ліміти підписки: недоступно';
     connected = true;
     if (!setup) await loadSetup();
-    renderOverviewStatus(status,overviewActions);
+    if (page === 'overview') renderOverviewStatus(status,overviewActions);
     renderRunStatus();
     components();
     controls();
-    if (page === 'overview') { updateOverview(); loadNativeSessions().catch(error=>notice(error.message)); }
-    if (page === 'usage') action(loadUsage)();
+    if (page === 'overview') {
+      renderRecentEvents(recentStreamRows());
+      updateOverview();
+      if (Date.now()-lastNativeRefresh >= 4000) {
+        lastNativeRefresh = Date.now();
+        loadNativeSessions().catch(error=>notice(error.message));
+      }
+    }
+    if (page === 'usage' && Date.now()-lastUsageRefresh >= 2500) loadUsageNow();
     if (page === 'agents' && Date.now()-lastAgentRefresh>=1500) {
       lastAgentRefresh = Date.now();
       action(()=>refreshAgents(status))();
@@ -311,8 +324,8 @@ async function refresh() {
 }
 // ~4 refreshes/s at most however many SSE events arrive
 function scheduleRefresh() {
-  if (timer) return;
-  timer = setTimeout(() => { timer = undefined; refresh(); },250);
+  if (timer || document.hidden) return;
+  timer = setTimeout(() => { timer = undefined; if (!document.hidden) refresh(); },250);
 }
 function components() {
   const observed = value => value == null ? '—' : value ? '✓' : '×';
@@ -450,7 +463,7 @@ for (const coordinator of ['codex','claude']) {
 }
 renderModelFields();
 setInterval(() => {
-  if (page==='overview' && $('claude-auth').value==='account' && !setup?.claude_authenticated) loadModelCatalog(true).catch(()=>{});
+  if (!document.hidden && page==='overview' && $('claude-auth').value==='account' && !setup?.claude_authenticated) loadModelCatalog(true).catch(()=>{});
 },20000);
 $('compose').onsubmit = async event => {
   event.preventDefault();
@@ -733,6 +746,7 @@ $('save-access').onclick = action(async () => {
 });
 for (const id of ['prompt','anthropic-approved']) $(id).addEventListener('input', controls);
 setInterval(() => {
+  if (page !== 'overview' || document.hidden) return;
   tickOverview();
   const run = status?.run;
   if (!run?.started_at) return;
@@ -748,14 +762,31 @@ historyRepeat(run=>{
 });
 
 let usageTicket = 0;
+let usageLoading = false;
+let usagePending = false;
+let usageInputTimer;
+function loadUsageNow(force = false) {
+  if (usageLoading) { usagePending ||= force; return; }
+  lastUsageRefresh = Date.now();
+  usageLoading = true;
+  return loadUsage().catch(error => notice(error.message)).finally(() => {
+    usageLoading = false;
+    if (usagePending) { usagePending = false; if (page === 'usage') loadUsageNow(true); }
+  });
+}
 async function loadUsage() {
   const ticket = ++usageTicket;
   const runs = await api('runs?limit=50');
   if (ticket!==usageTicket) return;
   const select = $('usage-run');
   const chosen = select.value;
-  select.replaceChildren(new Option('Усі воркери',''),...runs.map(run => new Option(date(run.started_at)+' · '+run.prompt.slice(0,75),run.id)));
-  if (runs.some(run => run.id === chosen)) select.value = chosen;
+  const options = runs.map(run => new Option(date(run.started_at)+' · '+run.prompt.slice(0,75),run.id));
+  const optionSignature = JSON.stringify(options.map(option=>[option.value,option.text]));
+  if (optionSignature !== select.dataset.signature) {
+    select.dataset.signature = optionSignature;
+    select.replaceChildren(new Option('Усі воркери',''),...options);
+    if (runs.some(run => run.id === chosen)) select.value = chosen;
+  }
   const filter = select.value ? '?run='+encodeURIComponent(select.value) : '';
   const narrow = new URLSearchParams({task:$('usage-task').value.trim(),attempt:$('usage-attempt').value.trim()});
   for (const [key,value] of [...narrow]) if (!value) narrow.delete(key);
@@ -764,12 +795,17 @@ async function loadUsage() {
   const body = $('usage-body');
   const run = runs.find(candidate => candidate.id === select.value) || runs[0];
   const usage = run?.usage;
-  body.replaceChildren(element('h2',coordinatorName(run?.coordinator)+(select.value?' · вибрана сесія':' · остання сесія')),details([
+  const summary = element('section',null,'usage-summary');
+  const current = element('section',null,'usage-model');
+  current.append(element('h2',coordinatorName(run?.coordinator)+(select.value?' · вибрана сесія':' · остання сесія')),details([
     ['Вхід',num(usage?.input_tokens)],['Кешований вхід',num(usage?.cached_input_tokens)],['Вихід',num(usage?.output_tokens)],
     ['Запис у кеш',num(usage?.cache_creation_input_tokens)],['Оцінка вартості',cost(usage?.cost_usd)],
     ['Тривалість',run?.ended_at ? num(Math.round(run.ended_at-run.started_at))+' с' : '—'],
-  ]),element('h2','Воркери · за моделлю'));
-  if (!models.length) body.append(element('p','Даних про воркерів ще немає.'));
+  ]));
+  const workers = element('section',null,'usage-workers');
+  const cards = element('div',null,'usage-grid');
+  workers.append(element('h2','Воркери · за моделлю'),cards);
+  if (!models.length) cards.append(element('p','Даних про воркерів ще немає.'));
   const pct = (value,total) => total && value != null ? Math.round(100*value/total)+'%' : '—';
   if (coordinators.length) {
     const comparison = element('section',null,'coordinator-comparison');
@@ -786,7 +822,7 @@ async function loadUsage() {
       ]));
       comparison.append(card);
     }
-    body.prepend(comparison);
+    summary.append(comparison);
   }
   for (const model of models) {
     const section = element('section',null,'usage-model');
@@ -804,13 +840,26 @@ async function loadUsage() {
       meter.setAttribute('aria-label','Частка прийнятих після рев’ю');
       section.append(meter);
     }
-    body.append(section);
+    cards.append(section);
   }
+  summary.append(current);
+  body.replaceChildren(summary,workers);
 }
-$('usage-run').onchange = action(loadUsage);
-for (const id of ['usage-task','usage-attempt']) $(id).addEventListener('input',action(loadUsage));
+$('usage-run').onchange = () => loadUsageNow(true);
+for (const id of ['usage-task','usage-attempt']) $(id).addEventListener('input', () => {
+  clearTimeout(usageInputTimer);
+  usageInputTimer = setTimeout(() => { if (page === 'usage') loadUsageNow(true); }, 180);
+});
 route('overview');
-setInterval(()=>{ if (!streamOnline) loadNativeSessions().catch(()=>{}); },4000);
+setInterval(() => {
+  if (!document.hidden && !streamOnline) loadNativeSessions().catch(()=>{});
+},4000);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  if (page === 'console') showConsole();
+  if (page === 'overview') updateOverview(true);
+  scheduleRefresh();
+});
 refresh();
 const checkComponents = action(async () => {
   $('component-check').disabled = true;
@@ -835,7 +884,7 @@ async function loadProjects() {
   const signature = options.map(option=>option.value+option.text).join('|');
   if (projectSelect.dataset.signature!==signature) {
     projectSelect.dataset.signature = signature;
-    projectSelect.replaceChildren(new Option('Поточний проєкт',''),...options);
+    projectSelect.replaceChildren(new Option('Проєкт',''),...options);
   }
   projectSelect.value = known ? chosen : '';
   projectSelect.hidden = false;
