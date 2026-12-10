@@ -25,7 +25,7 @@ const storage = {
 const openrouterCommand = 'python -m agentforge.cli openrouter-chat';
 const catalogs = {codex: [], account: [], api: []};
 const customMode = new Set();
-const modelScope = coordinator => coordinator === 'claude' ? $('claude-auth').value : 'codex';
+const modelScope = coordinator => coordinator === 'claude' ? ($('claude-auth').value === 'api' ? 'api' : 'account') : 'codex';
 function modelKey(scope) { return 'agentforge.model.'+scope; }
 function modelValue(coordinator) { return storage.get(modelKey(modelScope(coordinator))) || ''; }
 function renderModelFields() {
@@ -127,6 +127,30 @@ function feedback(message='',tone='unknown') {
   $('run-feedback').hidden = !message;
   $('run-feedback').dataset.tone = tone;
 }
+function renderChoiceBar(select, group) {
+  const options = [...select.options];
+  const key = JSON.stringify(options.map(o=>[o.value,o.text,o.disabled]));
+  if (key !== group.dataset.options) {
+    group.dataset.options = key;
+    group.replaceChildren(...options.map(option=>{
+      const button = element('button',option.text);
+      button.type = 'button';
+      button.title = option.title || option.text;
+      button.onclick = () => {
+        if (select.disabled || option.disabled || select.value === option.value) return;
+        select.value = option.value;
+        select.dispatchEvent(new Event('change',{bubbles:true}));
+        renderChoiceBar(select,group);
+      };
+      return button;
+    }));
+  }
+  options.forEach((option,index)=>{
+    const button = group.children[index];
+    button.disabled = select.disabled || option.disabled;
+    button.setAttribute('aria-pressed',String(select.value === option.value));
+  });
+}
 function controls() {
   const coordinator = $('default-coordinator').value;
   const options = coordinatorOptions(coordinator);
@@ -148,6 +172,7 @@ function controls() {
   $('tp-launch').hidden = coordinator!=='openrouter';
   $('launch-chat').disabled = pending || !connected || !setup?.chat_launch;
   $('launch-chat').title = setup?.chat_launch ? '' : 'Автозапуск доступний на Windows. Скопіюй команду.';
+  renderChoiceBar($('default-coordinator'),$('provider-choices'));
   renderTopPanel();
   $('stop').hidden = !(active() || status?.local_scheduler);
   $('stop').disabled = pending || !connected || !(active() || status?.local_scheduler) || status.run.state === 'stopping';
@@ -217,9 +242,9 @@ function route(next, load = true) {
   primaryNav.forEach(button => currentButton(button,button.dataset.page === section));
   executionNav.forEach(button => currentButton(button,inExecution && button.dataset.executionPage === next));
   const shown = {
-    overview:['launch-board','work-status','swarm-config','compose','native-sessions','system','agents','session','recent'],
+    overview:['launch-board','work-status','swarm-config','compose','native-sessions','agents','session','recent'],
     agents:['agents','agent-inspector'],tasks:['desk','tasks'],console:splitConsole?['desk','console','tasks','split']:['desk','console'],
-    history:['history'],settings:['settings'],
+    history:['history'],settings:['settings','system'],
   };
   for (const id of ['launch-board','work-status','top-panel','swarm-config','native-sessions','compose','system','agents','session','recent','agent-inspector','desk','console','tasks','split','history','settings']) {
     $(id).hidden = !shown[next].includes(id);
@@ -563,6 +588,7 @@ function renderWorkerCatalog() {
     label.append(element('strong',workerNames[index] || 'Воркер '+(index+1)));
     const field = element('div');
     const select = element('select');
+    select.size = 3;
     const model = workerModels[index] || '';
     select.setAttribute('aria-label', 'Модель воркера '+(index+1));
     select.append(new Option('Модель автоматично', ''));
@@ -585,8 +611,7 @@ function renderWorkerCatalog() {
       updateDetails();
     };
     updateDetails();
-    const advanced = element('details');
-    advanced.append(element('summary','Параметри воркера'));
+    const advanced = element('div',null,'worker-fields');
     const fallback = select.cloneNode(true);
     fallback.setAttribute('aria-label', 'Резервна модель воркера '+(index+1));
     fallback.options[0].textContent = 'Без резервної моделі';
@@ -629,7 +654,10 @@ function renderWorkerCatalog() {
       const next = $('worker-model-slots').children[Math.min(index,workerCount-1)];
       (next.querySelector('.remove-worker:not(:disabled)') || $('add-worker')).focus();
     };
-    field.append(select, details, advanced);
+    const modelLabel = element('label','Основна модель');
+    modelLabel.append(select, details);
+    field.className = 'worker-controls';
+    field.append(modelLabel,advanced);
     label.append(field,remove);
     return label;
   }));
@@ -794,14 +822,22 @@ async function loadProjects() {
   if (!Array.isArray(rows) || !rows.length) return;
   const chosen = getProject();
   const known = rows.some(row=>row.root===chosen);
-  const options = rows.map(row=>new Option(row.name+(row.tasks_active?' · '+row.tasks_active+' активних':'')+(row.active?' ●':''),row.root));
+  const def = rows.find(row=>row.default)?.root;
+  const options = rows.map(row=>{
+    const option = new Option(row.name+(row.tasks_active?' · '+row.tasks_active+' активних':''),row.default?'':row.root);
+    option.title = row.root;
+    return option;
+  });
+  if (!def) options.unshift(new Option('Робоча папка',''));
   const signature = options.map(option=>option.value+option.text).join('|');
   if (projectSelect.dataset.signature!==signature) {
     projectSelect.dataset.signature = signature;
-    projectSelect.replaceChildren(new Option('Проєкт',''),...options);
+    projectSelect.replaceChildren(...options);
   }
-  projectSelect.value = known ? chosen : '';
-  projectSelect.hidden = false;
+  projectSelect.value = known && chosen !== def ? chosen : '';
+  const group = $('project-choices');
+  renderChoiceBar(projectSelect,group);
+  group.hidden = !options.length;
 }
 // Reload resets per-project state (event cursor, caches) and reconnects SSE with the new project=.
 projectSelect.onchange = () => { setProject(projectSelect.value); location.reload(); };

@@ -12,6 +12,7 @@ class Layout(HTMLParser):
         self.pages = []
         self.execution_pages = []
         self.duplicates = []
+        self.attrs = {}
     def handle_starttag(self, tag, attrs):
         attr = dict(attrs)
         key = attr.get("id")
@@ -19,6 +20,7 @@ class Layout(HTMLParser):
             if key in self.ids:
                 self.duplicates.append(key)
             self.ids[key] = (tag, [item[1] for item in self.stack])
+            self.attrs[key] = attr
         if "data-page" in attr:
             self.pages.append(attr["data-page"])
         if "data-execution-page" in attr:
@@ -40,13 +42,13 @@ class DashboardLayoutTests(unittest.TestCase):
         self.assertFalse(self.layout.duplicates)
         self.assertIn("launch-board", self.layout.ids["default-coordinator"][1])
         self.assertNotIn("swarm-details", self.layout.ids["default-coordinator"][1])
-        self.assertIn("swarm-details", self.layout.ids["worker-count"][1])
+        self.assertIn("swarm-config", self.layout.ids["worker-count"][1])
         self.assertNotIn("tp-slots", self.layout.ids)
 
     def test_operational_controls_stay_outside_diagnostic_disclosure(self):
-        for name in ("compose", "agents", "swarm-details", "pause", "recent"):
+        for name in ("compose", "agents", "swarm-config", "pause", "recent"):
             self.assertNotIn("overview-extra", self.layout.ids[name][1])
-        self.assertIn("overview-extra", self.layout.ids["system"][1])
+        self.assertIn("settings", self.layout.ids["system"][1])
 
     def test_primary_navigation_has_exactly_three_sections(self):
         self.assertEqual(self.layout.pages, ["overview", "execution", "settings"])
@@ -60,16 +62,28 @@ class DashboardLayoutTests(unittest.TestCase):
             self.assertNotIn(request, app)
 
     def test_first_screen_puts_setup_and_execution_in_two_work_areas(self):
-        for control in ("compose", "swarm-config", "save-settings"):
+        for control in ("compose", "default-coordinator", "provider-choices"):
             self.assertIn("launch-board", self.layout.ids[control][1])
         for control in ("top-panel", "run-state", "session"):
             self.assertIn("work-status", self.layout.ids[control][1])
 
-    def test_task_and_start_precede_settings_even_with_disclosure_open(self):
+    def test_task_and_start_precede_visible_settings(self):
         self.assertIn('compose', self.layout.ids['start'][1])
         self.assertIn('compose', self.layout.ids['default-coordinator'][1])
-        self.assertIn('swarm-details', self.layout.ids['save-settings'][1])
+        self.assertIn('swarm-config', self.layout.ids['save-settings'][1])
         self.assertNotIn('work-status', self.layout.ids['native-mode'][1])
         keys = list(self.layout.ids)
         self.assertLess(keys.index('prompt'), keys.index('default-coordinator'))
-        self.assertLess(keys.index('start'), keys.index('swarm-details'))
+        self.assertLess(keys.index('start'), keys.index('swarm-config'))
+
+    def test_launch_configuration_does_not_use_disclosures_or_dropdowns(self):
+        self.assertEqual(self.layout.ids['swarm-config'][0], 'section')
+        self.assertIn('hidden', self.layout.attrs['default-coordinator'])
+        for name, (tag, parents) in self.layout.ids.items():
+            if 'swarm-config' in parents:
+                self.assertNotEqual(tag, 'details')
+                if tag == 'select':
+                    self.assertGreater(int(self.layout.attrs[name].get('size','1')), 1)
+        app = (ASSETS / 'js' / 'app.js').read_text(encoding='utf8')
+        self.assertNotIn("element('details')", app)
+        self.assertIn('select.size = 3', app)

@@ -226,8 +226,6 @@ h1,h2 { font-size: 14px; }
 .catalog-model > strong { align-self: center; font-size: 12px; }
 .catalog-model > div { grid-column: 1/-1; grid-row: 2; }
 .catalog-model .remove-worker { grid-column: 2; grid-row: 1; min-height: 24px; padding: 3px; background: transparent; border-color: transparent; }
-.catalog-model details { margin-top: 4px; color: var(--muted); font-size: 12px; }
-.catalog-model details > label { display: grid; gap: 2px; margin-top: 6px; }
 #swarm-config summary { cursor: pointer; }
 #swarm-config > details { color: var(--muted); font-size: 12px; }
 #swarm-feedback { font-size: 12px; }
@@ -243,7 +241,6 @@ h1,h2 { font-size: 14px; }
 .top-line { align-items: center; gap: 6px 16px; }
 #tp-launch { margin: 6px 0 0; align-items: center; }
 #tp-launch code { overflow-wrap: anywhere; }
-#swarm-details > summary { font-weight: 600; font-size: 14px; color: var(--text); }
 #project-select { max-width: 220px; }
 .attempts-table { width: 100%; border-collapse: collapse; font-size: 12px; }
 .attempts-table th,.attempts-table td { text-align: left; padding: 3px 6px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
@@ -290,9 +287,8 @@ kbd { font:11px Consolas,monospace; border:1px solid var(--line-strong); padding
 #status-bar { background:var(--shell); height:34px; padding:0 16px; gap:12px; }
 #components { white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
 
-#overview-heading,#overview-extra { display:none; }
+#overview-heading { display:none; }
 #main[data-view=overview] #overview-heading { display:block; grid-area:hello; }
-#main[data-view=overview] #overview-extra { display:block; grid-area:diagnostics; }
 #main[data-view=overview] #session,#main[data-view=overview] #recent { background:transparent; }
 #compose { padding:14px; border-radius:var(--radius); }
 .compose-label { font-weight:650; font-size:15px; }
@@ -310,18 +306,9 @@ kbd { font:11px Consolas,monospace; border:1px solid var(--line-strong); padding
 #run-state[data-tone=good] { color:var(--good); }
 #run-state[data-tone=warn] { color:var(--warn); }
 #run-state[data-tone=bad] { color:var(--bad); }
-#swarm-details > summary,.overview-extra > summary { cursor:pointer; list-style:none; padding:11px 14px; display:flex; align-items:center; gap:9px; }
-#swarm-details > summary::-webkit-details-marker,.overview-extra > summary::-webkit-details-marker { display:none; }
-#swarm-details > summary::after,.overview-extra > summary::after { content:""; width:7px; height:7px; border:solid var(--muted); border-width:0 1.5px 1.5px 0; transform:rotate(-45deg); margin-left:auto; flex:none; }
-#swarm-details[open] > summary::after,.overview-extra[open] > summary::after { transform:rotate(45deg); }
-#swarm-details > summary:hover,.overview-extra > summary:hover { background:var(--hover); border-radius:var(--radius); }
-#swarm-details[open] > summary { border-bottom:1px solid var(--line); }
-#swarm-details[open] > :not(summary) { margin:10px 14px; }
 .config-label { display:inline-flex; align-items:center; gap:8px; flex:none; }
 .config-label [data-icon] { display:grid; place-items:center; color:var(--accent); }
 #tp-coordinator { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; color:var(--muted); font-weight:400; }
-.overview-extra { border:1px solid var(--line); border-radius:var(--radius); color:var(--muted); background:var(--shell); }
-.diagnostic-stack { display:grid; gap:10px; padding:0 14px 14px; }
 #session-summary dl { grid-template-columns:minmax(75px,auto) minmax(0,1fr); gap:5px 10px; }
 #session-summary .session-prompt { white-space:normal; }
 .session-retry-summary { display:flex; flex-wrap:wrap; gap:3px 12px; font-size:12px; }
@@ -366,8 +353,6 @@ kbd { font:11px Consolas,monospace; border:1px solid var(--line-strong); padding
   #agent-inspector .panel,.desk .panel { padding:10px; }
 }
 @media (max-width:530px) {
-  #swarm-details > summary { flex-wrap:wrap; gap:3px 7px; }
-  #swarm-details > summary::after { order:1; }
   #tp-coordinator { flex:0 0 100%; order:2; padding-left:23px; }
   #top-panel .top-line label { display:grid; gap:3px; }
 }
@@ -379,10 +364,10 @@ kbd { font:11px Consolas,monospace; border:1px solid var(--line-strong); padding
 
 /* Day-to-day work: one launcher, one status panel, flat execution rows. */
 #main[data-view=overview] { max-width:1320px; align-items:start; grid-template-columns:minmax(0,1.75fr) minmax(290px,1fr);
-  grid-template-areas:"hello hello" "notice notice" "launcher status" "swarm recent" "native native" "diagnostics diagnostics"; }
+  grid-template-areas:"hello hello" "notice notice" "launcher status" "config config" "swarm recent" "native native"; }
 #main[data-view=overview] #launch-board { grid-area:launcher; padding:16px; }
 #main[data-view=overview] #work-status { grid-area:status; padding:16px; background:transparent; }
-#main[data-view=overview] #swarm-config { border:0; }
+#main[data-view=overview] #swarm-config { grid-area:config; }
 #launch-title { font-size:17px; }
 .launch-setup { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px; }
 .quick-provider { display:flex; min-width:0; align-items:center; gap:8px; font-size:12px; font-weight:600; }
@@ -390,10 +375,7 @@ kbd { font:11px Consolas,monospace; border:1px solid var(--line-strong); padding
 .launch-setup .apply-swarm { margin-left:auto; }
 #save-settings.apply-swarm { background:var(--surface-raised); color:var(--text); border-color:var(--line-strong); }
 #save-settings.apply-swarm:hover:enabled { background:var(--hover); border-color:var(--accent); }
-#launch-board #swarm-details { border:1px solid var(--line); border-radius:7px; background:var(--input); }
-#launch-board #swarm-details > summary { font-size:13px; padding:8px 10px; }
 #worker-count { font-variant-numeric:tabular-nums; font-weight:500; font-size:11px; color:var(--muted); }
-.advanced-label { font-weight:400; font-size:12px; color:var(--muted); }
 #launch-board .swarm-coordinator { display:block; }
 #launch-board #compose { padding:0; border:0; gap:8px; }
 #launch-board #compose #prompt { min-height:94px; border:1px solid var(--line-strong); margin:0; }
@@ -437,7 +419,7 @@ kbd { font:11px Consolas,monospace; border:1px solid var(--line-strong); padding
 #swarm .worker-empty { padding:10px 5px; color:var(--muted); font-size:13px; }
 @media (max-width:950px) {
   #main[data-view=overview] { grid-template-columns:minmax(0,1fr); grid-template-areas:
-    "hello" "notice" "launcher" "status" "swarm" "recent" "native" "diagnostics"; }
+    "hello" "notice" "launcher" "status" "config" "swarm" "recent" "native"; }
 }
 @media (max-width:590px) {
   #main[data-view=overview] #launch-board,#main[data-view=overview] #work-status { padding:12px; }
@@ -496,9 +478,6 @@ kbd { font:11px Consolas,monospace; border:1px solid var(--line-strong); padding
 #launch-board .quick-model { min-width:0; flex:1 1 110px; }
 #launch-board .composer-shortcut { margin-right:0; }
 #launch-board #start-hint { min-height:18px; }
-#launch-board #swarm-details { margin-top:3px; }
-#launch-board #swarm-details .swarm-coordinator h3 { margin:0 0 6px; font-size:13px; }
-#launch-board #swarm-details .config-help { display:block; line-height:1.35; }
 #launch-board .launch-advanced { border-top:1px solid var(--line); padding-top:9px; }
 #launch-board .launch-advanced label { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
 #launch-board .launch-profile { padding:2px 0; }
@@ -527,4 +506,41 @@ kbd { font:11px Consolas,monospace; border:1px solid var(--line-strong); padding
 @media (max-width:510px) {
   #execution-menu { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
   #execution-menu button { padding-inline:6px; }
+}
+
+/* Visible setup: no disclosure or popup is needed to choose a launch option. */
+.choice-buttons { display:flex; flex-wrap:wrap; gap:5px; min-width:0; }
+.choice-buttons button { white-space:nowrap; min-height:32px; font-size:12px; background:var(--input); }
+.choice-buttons button[aria-pressed=true] { background:var(--selected); color:var(--accent); border-color:var(--accent); }
+.project-context:has(.project-choices:not([hidden])) .workspace { display:none; }
+.project-choices { flex-wrap:nowrap; overflow-x:auto; max-width:min(39vw,550px); padding:2px; }
+.project-choices button { min-height:28px; flex:none; max-width:200px; overflow:hidden; text-overflow:ellipsis; }
+#launch-board .compose-actions .quick-provider { flex-wrap:wrap; }
+#launch-board .compose-actions .quick-model { overflow:hidden; text-overflow:ellipsis; }
+#swarm-config { min-width:0; gap:10px; }
+#swarm-config .config-heading { border-bottom:1px solid var(--line); padding-bottom:8px; }
+.visible-config-grid { display:grid; grid-template-columns:minmax(170px,.72fr) minmax(0,2fr); gap:14px; }
+#swarm-config .swarm-coordinator { display:flex; min-width:0; flex-direction:column; gap:8px; align-items:stretch; }
+#swarm-config h3 { margin:0; font-size:13px; font-weight:650; }
+#swarm-config .coordinator-settings { display:grid; grid-template-columns: minmax(0,1fr); padding:0; gap:7px; }
+#swarm-config select[size] { display:block; padding:3px; width:100%; background:var(--input); }
+#swarm-config select[size] option { padding:3px 5px; }
+#swarm-config select[size] option:checked { background:var(--selected); color:var(--accent); }
+#swarm-config .worker-toolbar { border:0; margin:0; padding:0; }
+#swarm-config .config-help { display:block; margin:5px 0 8px; }
+.worker-configuration { min-width:0; }
+#worker-model-slots { grid-template-columns:repeat(auto-fit,minmax(min(250px,100%),1fr)); }
+#worker-model-slots .worker-controls,#worker-model-slots .worker-fields { min-width:0; display:grid; gap:6px; }
+#worker-model-slots label { display:grid; gap:3px; font-size:12px; color:var(--muted); min-width:0; }
+#swarm-config .launch-advanced { margin-top:8px; padding-top:8px; border-top:1px solid var(--line); }
+#swarm-config .launch-advanced label { display:grid; gap:4px; color:var(--muted); font-size:12px; }
+#swarm-config .launch-profile { align-items:end; border-top:1px solid var(--line); padding-top:8px; }
+#swarm-config .launch-profile select { width:min(260px,100%); }
+#swarm-config .launch-save { justify-content:space-between; }
+#swarm-config .launch-save small { max-width:45ch; }
+@media (max-width:810px) { .visible-config-grid { grid-template-columns:minmax(0,1fr); } }
+@media (max-width:640px) {
+  #launch-board .compose-actions .quick-provider { display:grid; gap:5px; }
+  .project-choices { max-width:25vw; }
+  .project-choices button { max-width:23vw; }
 }
