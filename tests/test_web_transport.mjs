@@ -26,9 +26,14 @@ test('concurrent GETs coalesce, but a mutation separates subsequent reads', asyn
 test('console catches up after a hidden burst in one frame and then keeps visible rows keyed', async () => {
   let created = 0;
   class Node {
-    constructor(tag = '') { this.tag = tag; this.children = []; this.dataset = {}; this.value = ''; this.textContent = ''; }
+    constructor(tag = '') { this.tag = tag; this.children = []; this.dataset = {}; this.value = ''; this._text = ''; }
+    get textContent() { return this._text + this.children.map(node => node.textContent).join(''); }
+    set textContent(value) { this._text = value; this.children = []; }
     get childNodes() { return this.children; }
     get firstElementChild() { return this.children[0]; }
+    get lastElementChild() { return this.children.at(-1); }
+    setAttribute(name, value) { if (name === 'data-glyph') this.dataset.glyph = value; }
+    classList = {add() {}};
     get scrollHeight() { return this.children.length; }
     append(...nodes) {
       for (const node of nodes) {
@@ -51,6 +56,8 @@ test('console catches up after a hidden burst in one frame and then keeps visibl
     hidden: false,
     getElementById: get,
     querySelector: () => null,
+    querySelectorAll: () => [],
+    createElementNS: (_ns,tag) => new Node(tag),
     createElement(tag) { if (tag === 'li') created++; return new Node(tag); },
     createDocumentFragment: () => new Node('#fragment'),
   };
@@ -65,8 +72,10 @@ test('console catches up after a hidden burst in one frame and then keeps visibl
   };
   const encode = source => 'data:text/javascript;base64,' + Buffer.from(source).toString('base64');
   const api = encode(await readFile(new URL('../agentforge/web_assets/js/api.js', import.meta.url), 'utf-8'));
-  const script = await readFile(new URL('../agentforge/web_assets/js/console.js', import.meta.url), 'utf-8');
-  const {connectEvents, recentStreamRows, showConsole} = await import(encode(script.replace("'./api.js'", JSON.stringify(api))));
+  const path = name => new URL('../agentforge/web_assets/js/'+name, import.meta.url);
+  const icons = encode(await readFile(path('icons.js'), 'utf-8'));
+  const script = await readFile(path('console.js'), 'utf-8');
+  const {connectEvents, recentStreamRows, showConsole} = await import(encode(script.replace("'./api.js'", JSON.stringify(api)).replace("'./icons.js'", JSON.stringify(icons))));
   await connectEvents(() => {}, () => {});
   const send = id => source.onmessage({data:JSON.stringify({id,at:0,level:'info',source:'worker',message:'line-'+id})});
   source.onmessage({data:JSON.stringify({id:1,at:0,level:'warning',source:'system',message:'retry scheduled'})});

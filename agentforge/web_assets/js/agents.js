@@ -1,4 +1,5 @@
 import {$, action, api, cost, date, details, element, num} from './api.js';
+import {eventIcon, setIconText} from './icons.js';
 import {lifecycleSections, paintState, taskActions, taskDetail, taskLabel} from './tasks.js';
 
 const running = new Set(['starting','running','testing','retry_wait']);
@@ -24,7 +25,7 @@ function record(task, handler) {
   button.setAttribute('aria-pressed',String(selected===task.id));
   const state = paintState(element('span'),task);
   button.dataset.tone = state.dataset.tone;
-  button.append(element('strong',task.model || task.id),state,element('small',task.title));
+  button.append(setIconText(element('strong'),'worker',task.model || task.id),state,element('small',task.title));
   const detail = taskDetail(task);
   if (detail) button.append(element('small',detail));
   button.onclick = handler;
@@ -72,7 +73,7 @@ function logRows(events) {
   return events.map(row=>{
     const item = element('li');
     item.dataset.tone = row.level==='error'?'bad':row.level==='warning' || row.level==='warn'?'warn':'unknown';
-    item.append(element('time',new Date(row.at*1000).toLocaleTimeString('uk-UA')),element('span',row.message));
+    item.append(element('time',new Date(row.at*1000).toLocaleTimeString('uk-UA')),setIconText(element('span'),eventIcon(row),row.message));
     return item;
   });
 }

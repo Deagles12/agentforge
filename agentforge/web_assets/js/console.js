@@ -1,3 +1,4 @@
+import {eventIcon, setIconText} from './icons.js';
 import {$, action, api, element, projectQuery, streamTicket} from './api.js';
 
 let rows = [];
@@ -48,7 +49,7 @@ const hasEventFilter = () => ['source','event-task','event-session','event-searc
 const consoleVisible = () => !$('console').hidden && !document.hidden;
 function append(row, target) {
   if (!matches(row)) return;
-  const item = element('li', text(row));
+  const item = setIconText(element('li'), eventIcon(row), text(row));
   item.dataset.tone = row.level === 'error' ? 'bad' : ['warn','warning'].includes(row.level) ? 'warn' : '';
   nodes.set(row.id, item);
   target.append(item);

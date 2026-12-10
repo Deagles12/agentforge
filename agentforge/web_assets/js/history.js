@@ -1,4 +1,5 @@
 import {$,action,api,date,details,element,num,cost} from './api.js';
+import {eventIcon, setIconText, statusIcon} from './icons.js';
 import {stateLabel,taskLabel} from './tasks.js';
 
 const labels = ['Огляд','Промпт','Результат','Агенти','Журнал','Токени й витрати','Помилки'];
@@ -52,7 +53,7 @@ export async function loadHistory(reset=true) {
     button.dataset.run=run.id;
     button.setAttribute('aria-pressed',String(run.id===selected?.id));
     const heading=element('strong',title(run.preview));
-    const state=element('span',stateLabel(run.state),'history-state');
+    const state=setIconText(element('span',null,'history-state'),statusIcon(run.state),stateLabel(run.state));
     state.dataset.tone=tone(run);
     button.append(heading,state,element('small',[date(run.started_at),coordinator(run),model(run),elapsed(run)].join(' · ')));
     button.onclick=action(async()=>{
@@ -122,7 +123,7 @@ async function showTab(index) {
       if (!rows.length && !before) list.append(element('li',index===6?'Помилки не записано.':'Подій немає.'));
       const batch=rows.slice(-60);
       list.prepend(...batch.map(event=>{
-        const item=element('li',date(event.at)+' · '+event.source+' · '+event.message);
+        const item=setIconText(element('li'),eventIcon(event),date(event.at)+' · '+event.source+' · '+event.message);
         if (event.level==='error') item.dataset.tone='bad';
         return item;
       }));

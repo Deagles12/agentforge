@@ -1,4 +1,5 @@
 import {$, action, api, cost, date, details, element, num} from './api.js';
+import {setIconText, statusIcon} from './icons.js';
 import {filterEvents} from './console.js';
 
 const labels = {
@@ -34,12 +35,12 @@ export function paintState(node, task) {
   if (waiting) { node.dataset.until = task.next_retry_at; node.dataset.prefix = state.label + ' · '; }
   else { delete node.dataset.until; delete node.dataset.prefix; }
   const text = taskLabel(task) + (waiting ? ' · через ' + retryLeft(task.next_retry_at) + ' с' : '');
-  if (node.textContent !== text) node.textContent = text;
+  setIconText(node,statusIcon(task.status),text);
   return node;
 }
 export function tickCountdowns() {
   for (const node of document.querySelectorAll('[data-until]')) {
-    node.textContent = node.dataset.prefix + 'через ' + retryLeft(Number(node.dataset.until)) + ' с';
+    setIconText(node,'retry',node.dataset.prefix + 'через ' + retryLeft(Number(node.dataset.until)) + ' с');
   }
 }
 export function taskDuration(task) {
@@ -129,7 +130,7 @@ export function taskActions(task, done) {
   const operation = ['queued','retry_wait','starting','running','testing'].includes(task.status) ? 'cancel'
     : ['failed','validation_failed','cancelled','blocked','recovery_exhausted'].includes(task.status) ? 'retry' : null;
   if (!operation) return null;
-  const button = element('button',operation === 'retry' ? 'Повторити' : 'Скасувати');
+  const button = setIconText(element('button'),operation === 'retry' ? 'retry' : 'stop',operation === 'retry' ? 'Повторити' : 'Скасувати');
   button.dataset.taskAction = operation;
   button.onclick = action(async () => {
     button.disabled = true;

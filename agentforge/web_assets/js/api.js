@@ -9,7 +9,7 @@ export function element(tag, text, className) {
   return node;
 }
 export function notice(message = '') {
-  $('notice').textContent = message;
+  $('notice-text').textContent = message;
   $('notice').hidden = !message;
 }
 let project = '';

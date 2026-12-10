@@ -1,4 +1,4 @@
-import {icon} from './icons.js';
+import {iconAction, setIconText} from './icons.js';
 import {loadHistory,historyRepeat} from './history.js';
 import {$, action, api, element, getProject, notice, num, setProject} from './api.js';
 import {connectEvents, recentStreamRows, showConsole} from './console.js';
@@ -75,7 +75,7 @@ function updateModelPicker(select, label = 'Модель координатор�
     if (signature === next) return;
     signature = next;
     results.replaceChildren(...shown.map(option=>{
-      const button = element('button',option.text);
+      const button = setIconText(element('button'),option.value === '__custom' ? 'pencil' : option.value ? 'model' : 'auto',option.text);
       button.type = 'button';
       button.disabled = select.disabled;
       button.title = option.text;
@@ -196,9 +196,20 @@ function requiresBilling(coordinator,options) {
   return options.auth==='api' || (coordinator==='claude' && /^(?:claude-)?fable(?:$|[-\[])/i.test(options.model));
 }
 function feedback(message='',tone='unknown') {
-  $('run-feedback').textContent = message;
+  setIconText($('run-feedback'),tone === 'bad' ? 'error' : tone === 'warn' ? 'wait' : 'system',message);
   $('run-feedback').hidden = !message;
   $('run-feedback').dataset.tone = tone;
+}
+const choiceGlyphs = {
+  'provider-choices': {codex:'terminal',claude:'coordinator',openrouter:'cloud'},
+  'effort-choices': {'':'settings',low:'low',medium:'medium',high:'high',xhigh:'xhigh',max:'xhigh'},
+  'mode-choices': {auto:'auto',swarm:'agents',direct:'direct'},
+  'auth-choices': {account:'profile',api:'key'},
+};
+function choiceGlyph(group,value) {
+  if (group.id === 'project-choices') return 'folder';
+  if (group.id === 'profile-choices') return 'profile';
+  return choiceGlyphs[group.id]?.[value] || 'settings';
 }
 function renderChoiceBar(select, group) {
   const options = [...select.options];
@@ -206,7 +217,7 @@ function renderChoiceBar(select, group) {
   if (key !== group.dataset.options) {
     group.dataset.options = key;
     group.replaceChildren(...options.map(option=>{
-      const button = element('button',option.text);
+      const button = setIconText(element('button'),choiceGlyph(group,option.value),option.text);
       button.type = 'button';
       button.title = option.title || option.text;
       button.onclick = () => {
@@ -268,7 +279,8 @@ function controls() {
   $('stop').hidden = !(active() || status?.local_scheduler);
   $('stop').disabled = pending || !connected || !(active() || status?.local_scheduler) || status.run.state === 'stopping';
   $('pause').disabled = pending || !connected || !(active() || status?.local_scheduler);
-  $('pause').textContent = status?.queue === 'paused' ? 'Відновити чергу' : 'Пауза черги';
+  const paused = status?.queue === 'paused';
+  setIconText($('pause'),paused ? 'launch' : 'pause',paused ? 'Відновити чергу' : 'Пауза черги');
 }
 function renderTopPanel() {
   const text = (id,value) => { if ($(id).textContent!==value) $(id).textContent = value; };
@@ -295,7 +307,7 @@ function renderRunStatus() {
   feedback(stateLabel(run.state),run.state==='failed'?'bad':run.state==='completed'?'good':'unknown');
 }
 function setConnection(text, tone) {
-  $('connection').textContent = text;
+  setIconText($('connection'),tone === 'good' ? 'online' : tone === 'bad' ? 'offline' : 'warning',text);
   $('connection').dataset.tone = tone;
 }
 let nativeLoading = false;
@@ -439,11 +451,22 @@ function scheduleRefresh() {
   timer = setTimeout(() => { timer = undefined; if (!document.hidden) refresh(); },250);
 }
 function components() {
-  const observed = value => value == null ? '—' : value ? '✓' : '×';
-  $('components').textContent = [
-    'MCP '+observed(setup?.mcp_connected), 'OpenRouter '+observed(setup?.key_saved),
-    coordinatorName($('default-coordinator').value)+' '+observed(setup?.[$('default-coordinator').value+'_authenticated']),'Git '+observed(setup?.git_verified),
-  ].join(' · ');
+  const coordinator = $('default-coordinator').value;
+  const statuses = [
+    ['MCP',setup?.mcp_connected],['OpenRouter',setup?.key_saved],
+    [coordinatorName(coordinator),setup?.[coordinator+'_authenticated']],['Git',setup?.git_verified],
+  ];
+  const strip = $('components');
+  const signature = JSON.stringify(statuses);
+  if (strip.dataset.signature === signature) return;
+  strip.dataset.signature = signature;
+  strip.replaceChildren(...statuses.map(([name,value]) => {
+    const chip = setIconText(element('span'),value == null ? 'wait' : value ? 'ready' : 'error',name);
+    chip.title = value == null ? name+' · Не перевірено' : name+(value?' · Готово':' · Не готово');
+    chip.setAttribute('aria-label',chip.title);
+    chip.dataset.tone = value == null ? 'unknown' : value ? 'good' : 'bad';
+    return chip;
+  }));
 }
 async function loadSetup(withDiagnostics = false) {
   const result = await api(withDiagnostics?'diagnostics':'setup');
@@ -672,7 +695,8 @@ function renderWorkerCatalog() {
   $('add-worker').disabled = workerCount >= 5;
   $('worker-model-slots').replaceChildren(...Array.from({length:workerCount}, (_, index)=>{
     const label = element('div', null, 'catalog-model');
-    label.append(element('strong',workerNames[index] || 'Воркер '+(index+1)));
+    const workerTitle = setIconText(element('strong'),'worker',workerNames[index] || 'Воркер '+(index+1));
+    label.append(workerTitle);
     const field = element('div');
     const select = element('select');
     const model = workerModels[index] || '';
@@ -710,13 +734,16 @@ function renderWorkerCatalog() {
       workerFallbacks[index] = fallback.value;
       workerSelectionDirty = true;
     };
+    let nameInput;
     for (const [title, values] of [['Назва агента',workerNames],['Спеціалізація',workerRoles]]) {
       const input = element('input');
       input.maxLength = 80;
       input.value = values[index] || '';
       input.placeholder = title;
+      if (values === workerNames) nameInput = input;
       input.oninput = () => {
         values[index] = input.value;
+        if (values === workerNames) setIconText(workerTitle,'worker',input.value || 'Воркер '+(index+1));
         workerSelectionDirty = true;
       };
       const row = element('label',title);
@@ -729,10 +756,8 @@ function renderWorkerCatalog() {
     advanced.append(fallbackLabel);
     const remove = element('button',null,'remove-worker');
     remove.type = 'button';
-    remove.title = 'Видалити воркера '+(index+1);
-    remove.setAttribute('aria-label',remove.title);
+    iconAction(remove,'trash','Видалити воркера '+(index+1));
     remove.disabled = workerCount <= 1;
-    remove.append(icon('close'));
     remove.onclick = () => {
       for (const list of [workerModels, workerFallbacks, workerNames, workerRoles]) list.splice(index,1);
       workerCount--;
@@ -747,7 +772,12 @@ function renderWorkerCatalog() {
     updateModelPicker(fallback,'Резерв воркера '+(index+1));
     field.className = 'worker-controls';
     field.append(modelLabel,advanced);
-    label.append(field,remove);
+    const edit = iconAction(element('button'),'pencil','Редагувати воркера '+(index+1));
+    edit.type = 'button';
+    edit.onclick = () => nameInput.focus();
+    const tools = element('div',null,'worker-icon-actions');
+    tools.append(edit,remove);
+    label.append(field,tools);
     return label;
   }));
 }

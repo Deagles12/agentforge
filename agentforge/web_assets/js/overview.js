@@ -1,6 +1,6 @@
 import {$, date, details, element, num} from './api.js';
 import {attemptText, lifecycle, paintState, stateLabel, tickCountdowns} from './tasks.js';
-import {icon} from './icons.js';
+import {eventIcon, icon, setIconText, statusIcon} from './icons.js';
 import {isDashboardEvent} from './console.js';
 import {runWorkers, topologyWorkers} from './topology.js';
 
@@ -137,7 +137,7 @@ function createTopology() {
   const lead = element('button',null,'topology-node coordinator');
   lead.type = 'button';
   lead.dataset.nodeKey = 'coordinator';
-  const leadKind = element('span','Координатор','topology-node-eyebrow');
+  const leadKind = setIconText(element('span',null,'topology-node-eyebrow'),'coordinator','Координатор');
   const leadName = element('strong');
   const leadModel = element('small');
   const leadState = element('span');
@@ -179,7 +179,7 @@ function renderWorkers(workers,run,openAgent,openSession) {
   graph.lead.onclick = openSession;
   graph.lead.disabled = !run.id;
   put(graph.leadName,coordinatorName(coordinator));
-  put(graph.leadState,run.id ? stateLabel(run.state) : 'Немає вебсесії');
+  setIconText(graph.leadState,statusIcon(run.state),run.id ? stateLabel(run.state) : 'Немає вебсесії');
   put(graph.leadModel,run.model || '');
   graph.leadModel.hidden = !run.model;
   graph.lead.hidden = !run.id;
@@ -193,7 +193,7 @@ function renderWorkers(workers,run,openAgent,openSession) {
     if (!graph.nodes.has(key)) graph.nodes.set(key,workerBranch(key));
     const row = graph.nodes.get(key);
     const {node,state,branch} = row;
-    put(row.title,modelName(worker.model) || 'Воркер '+worker.id);
+    setIconText(row.title,'worker',modelName(worker.model) || 'Воркер '+worker.id);
     node.dataset.tone = lifecycle(worker).tone;
     node.onclick = () => openAgent(worker.id);
     paintState(state,worker);
@@ -263,7 +263,7 @@ export function renderOverviewStatus(value,{openAgent,openSession}) {
   snapshot = value;
   observedAt = Date.now()/1000;
   const run = value.run;
-  display('run-state',run.id ? stateLabel(run.state) : 'Без активної сесії');
+  setIconText($('run-state'),statusIcon(run.state),run.id ? stateLabel(run.state) : 'Без активної сесії');
   $('run-state').dataset.tone = run.state === 'failed' ? 'bad' : active(run.state) || run.state === 'completed' ? 'good' : 'unknown';
   renderWorkers(topologyWorkers(value),run,openAgent,openSession);
   session(run,runWorkers(value));
@@ -302,7 +302,7 @@ export function renderRecentEvents(rows) {
       'run.completed':'Сесію завершено','run.cancelled':'Сесію зупинено',
       'run.failed':'Помилка сесії','run.interrupted':'Сесію перервано',
     }[event.type] || event.message;
-    item.append(clock,element('span',label));
+    item.append(clock,setIconText(element('span'),eventIcon(event),label));
     item.dataset.tone = event.level==='error'?'bad':['warn','warning'].includes(event.level)?'warn':'unknown';
     return item;
   });
