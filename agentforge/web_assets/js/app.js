@@ -31,7 +31,7 @@ const modelScope = coordinator => coordinator === 'claude' ? ($('claude-auth').v
 function modelKey(scope) { return 'agentforge.model.'+scope; }
 function modelValue(coordinator) { return storage.get(modelKey(modelScope(coordinator))) || ''; }
 const modelPickers = new WeakMap();
-function updateModelPicker(select, label = 'Модель координатора', {choicesFirst = false} = {}) {
+function updateModelPicker(select, label = 'Модель координатора', {onChoose, allOptions = false} = {}) {
   let sync = modelPickers.get(select);
   if (sync) { sync(); return; }
   select.hidden = true;
@@ -44,15 +44,15 @@ function updateModelPicker(select, label = 'Модель координатор�
   results.setAttribute('role','group');
   results.setAttribute('aria-label',label);
   const note = element('small',null,'model-note');
-  pane.append(...(choicesFirst ? [results,search,note] : [search,results,note]));
+  pane.append(search,results,note);
   select.after(pane);
   let signature;
   function listOptions() {
     const query = search.value.trim().toLocaleLowerCase();
-    const options = [...select.options].filter(o=>!o.disabled);
+    const options = [...select.options].filter(o=>!o.disabled && (!allOptions || o.value));
     const selected = options.find(o=>o.value===select.value);
     const found = options.filter(o=>[o.text,o.value].some(s=>s.toLocaleLowerCase().includes(query)));
-    const shown = query ? found.slice(0,5) : options.length <= 3 ? options :
+    const shown = allOptions ? found : query ? found.slice(0,5) : options.length <= 3 ? options :
       [...new Set([selected,options[0],options.find(o=>o.value==='__custom'),...options.slice(1,3)].filter(Boolean))].slice(0,3);
     return {shown,total:found.length,query};
   }
@@ -64,13 +64,14 @@ function updateModelPicker(select, label = 'Модель координатор�
     }
     search.value = '';
     sync();
-    results.querySelector('[aria-pressed=true]')?.focus();
+    if (onChoose) onChoose();
+    else results.querySelector('[aria-pressed=true]')?.focus();
   }
   sync = () => {
     const {shown,total,query} = listOptions();
-    search.hidden = select.options.length <= 3;
+    search.hidden = !allOptions && select.options.length <= 3;
     search.disabled = select.disabled;
-    search.placeholder = choicesFirst ? 'Знайти модель…' : 'Пошук серед '+select.options.length+' моделей…';
+    search.placeholder = allOptions ? 'Знайти модель…' : 'Пошук серед '+select.options.length+' моделей…';
     const next = JSON.stringify([shown.map(o=>[o.value,o.text]),total,query,select.value,select.disabled]);
     if (signature === next) return;
     signature = next;
@@ -83,7 +84,7 @@ function updateModelPicker(select, label = 'Модель координатор�
       button.onclick = () => choose(option);
       return button;
     }));
-    note.textContent = query && !total ? 'Нічого не знайдено.' : query && total > shown.length ? 'Уточни пошук: '+total+' збігів.' : '';
+    note.textContent = allOptions && !total && !query ? 'Немає моделей. Онови каталог.' : query && !total ? 'Нічого не знайдено.' : query && total > shown.length ? 'Уточни пошук: '+total+' збігів.' : '';
     note.hidden = !note.textContent;
   };
   search.oninput = sync;
@@ -111,7 +112,6 @@ function renderModelFields() {
       new Option('Власний ідентифікатор','__custom')];
     $(id).replaceChildren(...controls);
     $(id).value = custom?'__custom':model;
-    updateModelPicker($(id));
     const input = $(id+'-custom');
     input.hidden = !custom;
     if (document.activeElement!==input || input.dataset.scope!==scope) input.value = custom?model:'';
@@ -273,7 +273,6 @@ function controls() {
   $('launch-chat').title = setup?.chat_launch ? '' : 'Автозапуск доступний на Windows. Скопіюй команду.';
   renderChoiceBar($('default-coordinator'),$('provider-choices'));
   renderLaunchChoices();
-  for (const id of ['codex-model','claude-model','openrouter-model']) updateModelPicker($(id));
   syncWorkAreas();
   renderTopPanel();
   $('stop').hidden = !(active() || status?.local_scheduler);
@@ -675,7 +674,6 @@ function renderWorkerCatalog() {
     coordinator.append(new Option(openrouterModel+' · маршрут не підтверджено',openrouterModel));
   }
   coordinator.value = openrouterModel;
-  updateModelPicker(coordinator);
   const showStatus = () => {
     const compatible = rows.some(row=>row.id===openrouterModel && row.tools===true);
     const text = !openrouterModel?'Оберіть безкоштовну модель з інструментами':
@@ -727,6 +725,7 @@ function renderWorkerCatalog() {
       workerSelectionDirty = true;
       updateDetails();
       syncCount();
+      syncModelActions();
     };
     updateDetails();
     const advanced = element('div',null,'worker-fields');
@@ -779,8 +778,50 @@ function renderWorkerCatalog() {
       (next.querySelector('.remove-worker:not(:disabled)') || $('add-worker')).focus();
     };
     const modelLabel = element('div',null,'model-control');
-    modelLabel.append(select, details, reserve);
-    updateModelPicker(select,'Модель воркера '+(index+1),{choicesFirst:true});
+    const modelChoices = element('div',null,'worker-model-actions');
+    const autoModel = setIconText(element('button'),'auto','Автовибір');
+    autoModel.type = 'button';
+    const manualModel = element('button',null,'choose-worker-model');
+    manualModel.type = 'button';
+    const modelPanel = element('div',null,'worker-model-panel');
+    modelPanel.id = 'worker-model-picker-'+index;
+    modelPanel.hidden = true;
+    manualModel.setAttribute('aria-controls',modelPanel.id);
+    const syncModelActions = () => {
+      const modelName = select.value ? select.selectedOptions[0]?.text : '';
+      autoModel.setAttribute('aria-pressed',String(!select.value));
+      setIconText(manualModel,'model',modelName || 'Вибрати модель');
+      manualModel.dataset.selected = String(Boolean(select.value));
+      manualModel.setAttribute('aria-label',modelName ? 'Змінити модель: '+modelName : 'Вибрати модель воркера '+(index+1));
+      manualModel.title = modelName || '';
+    };
+    const showModels = (open,returnFocus = false) => {
+      modelPanel.hidden = !open;
+      manualModel.setAttribute('aria-expanded',String(open));
+      if (open) modelPanel.querySelector('input')?.focus();
+      else if (returnFocus) manualModel.focus();
+    };
+    autoModel.onclick = () => {
+      if (select.value) {
+        select.value = '';
+        select.dispatchEvent(new Event('change',{bubbles:true}));
+        updateModelPicker(select);
+      }
+      showModels(false);
+    };
+    manualModel.onclick = () => showModels(modelPanel.hidden);
+    modelPanel.onkeydown = event => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      showModels(false,true);
+    };
+    syncModelActions();
+    showModels(false);
+    modelChoices.append(autoModel,manualModel);
+    modelPanel.append(select);
+    modelLabel.append(modelChoices,modelPanel,details,reserve);
+    updateModelPicker(select,'Модель воркера '+(index+1),{allOptions:true,onChoose:()=>showModels(false,true)});
     updateModelPicker(fallback,'Резерв воркера '+(index+1));
     field.className = 'worker-controls';
     field.append(modelLabel,advanced);
@@ -834,7 +875,7 @@ $('add-worker').onclick = () => {
   workerCount++;
   workerSelectionDirty = true;
   renderWorkerCatalog();
-  $('worker-model-slots').lastElementChild.querySelector('.model-picker button')?.focus();
+  $('worker-model-slots').lastElementChild.querySelector('.choose-worker-model')?.focus();
 };
 $('catalog-reload').onclick=action(()=>loadWorkerCatalog(true));
 $('access-mode').onchange = () => { $('access-paths-label').hidden = $('access-mode').value!=='custom'; };

@@ -56,7 +56,7 @@
 
     <fieldset id="codex-settings" class="coordinator-settings">
       <legend>Codex</legend>
-      <div class="model-control"><span class="icon-text"><span class="icon-slot" data-icon="model" aria-hidden="true"></span>Модель координатора</span><select id="codex-model" size="3"></select></div>
+      <div class="model-control"><span class="icon-text" id="codex-model-label"><span class="icon-slot" data-icon="model" aria-hidden="true"></span>Модель координатора</span><select id="codex-model" aria-labelledby="codex-model-label"></select></div>
       <input id="codex-model-custom" aria-label="Назва моделі Codex" maxlength="100" hidden>
       <select id="codex-effort" hidden aria-label="Глибина міркування" size="5"><option value="" selected>Стандартний</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option></select>
       <small id="codex-diagnostics"></small>
@@ -64,7 +64,7 @@
     <fieldset id="claude-settings" class="coordinator-settings" hidden>
       <legend>Claude Code</legend>
       <div class="auth-control"><span>Вхід Claude</span><select id="claude-auth" hidden><option value="account" selected>Штатний вхід Claude</option><option value="api">Anthropic API</option></select><div id="auth-choices" class="choice-buttons" role="group" aria-label="Вхід Claude"></div></div>
-      <div class="model-control"><span class="icon-text"><span class="icon-slot" data-icon="model" aria-hidden="true"></span>Модель координатора</span><select id="claude-model" size="3"></select></div>
+      <div class="model-control"><span class="icon-text" id="claude-model-label"><span class="icon-slot" data-icon="model" aria-hidden="true"></span>Модель координатора</span><select id="claude-model" aria-labelledby="claude-model-label"></select></div>
       <input id="claude-model-custom" aria-label="Назва моделі Claude" maxlength="100" hidden>
       <select id="claude-effort" hidden aria-label="Глибина міркування" size="6"><option value="" selected>Стандартний</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option><option>max</option></select>
       <small id="claude-diagnostics"></small>
@@ -73,7 +73,7 @@
     </fieldset>
     <fieldset id="openrouter-settings" class="coordinator-settings" hidden>
       <legend>OpenRouter</legend>
-      <div class="model-control"><span class="icon-text"><span class="icon-slot" data-icon="model" aria-hidden="true"></span>Модель координатора</span><select id="openrouter-model" size="3"></select></div>
+      <div class="model-control"><span class="icon-text" id="openrouter-model-label"><span class="icon-slot" data-icon="model" aria-hidden="true"></span>Модель координатора</span><select id="openrouter-model" aria-labelledby="openrouter-model-label"></select></div>
       <small id="openrouter-coordinator-status" role="status"></small>
       <small>Завдання вводиться в окремому вікні OpenCode.</small>
     </fieldset>

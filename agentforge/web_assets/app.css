@@ -726,3 +726,17 @@ button[data-tooltip]:is(:enabled:hover,:focus-visible)::after { opacity:1; visib
 #worker-model-slots .worker-icon-actions button[aria-expanded=true] {
   color:var(--accent); background:var(--selected); border-color:var(--accent-line);
 }
+
+#launch-board .coordinator-settings .model-control > select {
+  width:min(100%,380px); min-width:0; min-height:36px;
+}
+.worker-model-actions { display:flex; gap:6px; flex-wrap:wrap; }
+.worker-model-actions > button { min-width:0; max-width:100%; min-height:34px; }
+.worker-model-actions .icon-label { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.worker-model-actions button[aria-pressed=true],.worker-model-actions button[data-selected=true] {
+  color:var(--accent); border-color:var(--accent-line); background:var(--selected);
+}
+.worker-model-panel .model-results {
+  display:grid; grid-template-columns:minmax(0,1fr); max-height:174px; overflow:auto; padding:2px;
+}
+.worker-model-panel .model-results button { justify-content:flex-start; }
