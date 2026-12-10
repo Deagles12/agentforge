@@ -106,14 +106,14 @@
   </section>
   </section>
   <section id="swarm-config" class="panel" aria-labelledby="config-title">
-    <div class="heading config-heading"><h2 id="config-title"><span class="icon-slot" data-icon="worker" data-icon-size="20" aria-hidden="true"></span>Воркери</h2><small id="worker-count"></small></div>
+    <div class="heading config-heading"><h2 id="config-title"><span class="icon-slot" data-icon="worker" data-icon-size="20" aria-hidden="true"></span>Воркери</h2><small id="worker-count" aria-live="polite"></small></div>
     <div class="visible-config-grid">
     <div class="worker-configuration">
-    <div class="heading worker-toolbar"><small>Налаштовані для наступної задачі</small><div class="row">
+    <div class="heading worker-toolbar"><small id="worker-hint">Вибери модель або залиш автовибір.</small><div class="row">
       <button id="add-worker" type="button"><span data-icon="plus"></span>Додати воркера</button>
       <button id="catalog-reload" type="button" aria-label="Оновити каталог" data-tooltip="Оновити каталог" class="icon-action"><span class="icon-slot" data-icon="reload" aria-hidden="true"></span></button>
     </div></div>
-    <div id="worker-model-slots"></div>
+    <div id="worker-model-slots" aria-describedby="worker-hint"></div>
     <small id="catalog-status" role="status"></small>
     </div>
     </div>

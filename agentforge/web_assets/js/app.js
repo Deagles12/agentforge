@@ -31,7 +31,7 @@ const modelScope = coordinator => coordinator === 'claude' ? ($('claude-auth').v
 function modelKey(scope) { return 'agentforge.model.'+scope; }
 function modelValue(coordinator) { return storage.get(modelKey(modelScope(coordinator))) || ''; }
 const modelPickers = new WeakMap();
-function updateModelPicker(select, label = 'Модель координатора') {
+function updateModelPicker(select, label = 'Модель координатора', {choicesFirst = false} = {}) {
   let sync = modelPickers.get(select);
   if (sync) { sync(); return; }
   select.hidden = true;
@@ -44,7 +44,7 @@ function updateModelPicker(select, label = 'Модель координатор�
   results.setAttribute('role','group');
   results.setAttribute('aria-label',label);
   const note = element('small',null,'model-note');
-  pane.append(search,results,note);
+  pane.append(...(choicesFirst ? [results,search,note] : [search,results,note]));
   select.after(pane);
   let signature;
   function listOptions() {
@@ -70,7 +70,7 @@ function updateModelPicker(select, label = 'Модель координатор�
     const {shown,total,query} = listOptions();
     search.hidden = select.options.length <= 3;
     search.disabled = select.disabled;
-    search.placeholder = 'Пошук серед '+select.options.length+' моделей…';
+    search.placeholder = choicesFirst ? 'Знайти модель…' : 'Пошук серед '+select.options.length+' моделей…';
     const next = JSON.stringify([shown.map(o=>[o.value,o.text]),total,query,select.value,select.disabled]);
     if (signature === next) return;
     signature = next;
@@ -663,6 +663,7 @@ let workerModels = [];
 let workerFallbacks = [];
 let workerNames = [];
 let workerRoles = [];
+let openWorkerEditor = -1;
 const activeSlots = values => Array.from({length:workerCount}, (_,index)=>values[index] || '');
 
 function renderWorkerCatalog() {
@@ -687,11 +688,15 @@ function renderWorkerCatalog() {
   };
   coordinator.onchange = () => { openrouterModel = coordinator.value; workerSelectionDirty = true; showStatus(); };
   showStatus();
-  const manual = activeSlots(workerModels).filter(Boolean).length;
-  const slots = workerCount === 1 ? 'воркер' : workerCount < 5 ? 'воркери' : 'воркерів';
-  $('worker-count').textContent = workerCount + ' ' + slots;
+  const syncCount = () => {
+    const manual = activeSlots(workerModels).filter(Boolean).length;
+    $('worker-count').textContent = workerCount+' / 5 · Автовибір: '+(workerCount-manual)+' · Вручну: '+manual;
+  };
+  syncCount();
   const catalogNote = $('catalog-status');
-  if (workerCatalog && !catalogNote.dataset.error) catalogNote.textContent = 'Каталог: ' + rows.length + ' моделей · Автоматично: ' + (workerCount-manual) + ' · Вручну: ' + manual;
+  if (workerCatalog && !catalogNote.dataset.error) {
+    catalogNote.textContent = rows.length ? 'У каталозі: '+rows.length : 'Каталог порожній. Спробуй оновити.';
+  }
   $('add-worker').disabled = workerCount >= 5;
   $('worker-model-slots').replaceChildren(...Array.from({length:workerCount}, (_, index)=>{
     const label = element('div', null, 'catalog-model');
@@ -701,27 +706,31 @@ function renderWorkerCatalog() {
     const select = element('select');
     const model = workerModels[index] || '';
     select.setAttribute('aria-label', 'Модель воркера '+(index+1));
-    select.append(new Option('Модель автоматично', ''));
+    select.append(new Option('Автовибір', ''));
     for (const row of rows) select.append(new Option(row.name, row.id));
     if (model && !rows.some(row=>row.id===model)) select.append(new Option(model,model));
     select.value = model;
-    const details = element('small');
+    const details = element('small',null,'worker-model-hint');
+    details.setAttribute('aria-live','polite');
+    const reserve = element('small',null,'worker-reserve');
     const updateDetails = () => {
       const row = rows.find(entry=>entry.id===select.value);
-      details.textContent = row ? [
-        'У каталозі', row.tools===true?'Інструменти':null,
-        row.context!=null?num(row.context)+' контекст':null,
-        row.stats?.reviewed?row.stats.accepted+'/'+row.stats.reviewed+' прийнято':null,
-      ].filter(Boolean).join(' · ') : select.value ? 'Маршрут не підтверджено' : '';
-      details.classList.toggle('good',Boolean(row));
+      details.textContent = row ? 'Модель вибрано вручну' :
+        select.value ? 'Моделі немає в поточному каталозі' : 'Автовибір підбирає модель під завдання.';
+      details.dataset.tone = select.value && !row ? 'warn' : 'unknown';
+      const id = workerFallbacks[index];
+      reserve.textContent = id ? 'Резерв: '+(rows.find(row=>row.id===id)?.name || id) : '';
+      reserve.hidden = !id || openWorkerEditor === index;
     };
     select.onchange = () => {
       workerModels[index] = select.value;
       workerSelectionDirty = true;
       updateDetails();
+      syncCount();
     };
     updateDetails();
     const advanced = element('div',null,'worker-fields');
+    advanced.id = 'worker-options-'+index;
     const fallback = select.cloneNode(true);
     fallback.setAttribute('aria-label', 'Резервна модель воркера '+(index+1));
     fallback.options[0].textContent = 'Без резервної моделі';
@@ -733,13 +742,14 @@ function renderWorkerCatalog() {
     fallback.onchange = () => {
       workerFallbacks[index] = fallback.value;
       workerSelectionDirty = true;
+      updateDetails();
     };
     let nameInput;
-    for (const [title, values] of [['Назва агента',workerNames],['Спеціалізація',workerRoles]]) {
+    for (const [title, values] of [['Назва',workerNames],['Роль',workerRoles]]) {
       const input = element('input');
       input.maxLength = 80;
       input.value = values[index] || '';
-      input.placeholder = title;
+      input.placeholder = values === workerNames ? 'Напр. Рев’юер' : 'Напр. перевіряє тести';
       if (values === workerNames) nameInput = input;
       input.oninput = () => {
         values[index] = input.value;
@@ -761,20 +771,44 @@ function renderWorkerCatalog() {
     remove.onclick = () => {
       for (const list of [workerModels, workerFallbacks, workerNames, workerRoles]) list.splice(index,1);
       workerCount--;
+      if (openWorkerEditor === index) openWorkerEditor = -1;
+      else if (openWorkerEditor > index) openWorkerEditor--;
       workerSelectionDirty = true;
       renderWorkerCatalog();
       const next = $('worker-model-slots').children[Math.min(index,workerCount-1)];
       (next.querySelector('.remove-worker:not(:disabled)') || $('add-worker')).focus();
     };
     const modelLabel = element('div',null,'model-control');
-    modelLabel.append(element('span','Основна модель'),select, details);
-    updateModelPicker(select,'Основна модель воркера '+(index+1));
+    modelLabel.append(select, details, reserve);
+    updateModelPicker(select,'Модель воркера '+(index+1),{choicesFirst:true});
     updateModelPicker(fallback,'Резерв воркера '+(index+1));
     field.className = 'worker-controls';
     field.append(modelLabel,advanced);
-    const edit = iconAction(element('button'),'pencil','Редагувати воркера '+(index+1));
+    const edit = iconAction(element('button'),'pencil','Додаткові параметри воркера '+(index+1));
     edit.type = 'button';
-    edit.onclick = () => nameInput.focus();
+    edit.setAttribute('aria-controls',advanced.id);
+    const setOpen = open => {
+      advanced.hidden = !open;
+      edit.setAttribute('aria-expanded',String(open));
+      reserve.hidden = open || !workerFallbacks[index];
+    };
+    setOpen(openWorkerEditor === index);
+    edit.onclick = () => {
+      const open = advanced.hidden;
+      if (open) {
+        const previous = $('worker-model-slots').querySelector('[aria-expanded="true"]');
+        previous?.click();
+      }
+      openWorkerEditor = open ? index : -1;
+      setOpen(open);
+      if (open) nameInput.focus();
+    };
+    advanced.onkeydown = event => {
+      if (event.key !== 'Escape') return;
+      openWorkerEditor = -1;
+      setOpen(false);
+      edit.focus();
+    };
     const tools = element('div',null,'worker-icon-actions');
     tools.append(edit,remove);
     label.append(field,tools);

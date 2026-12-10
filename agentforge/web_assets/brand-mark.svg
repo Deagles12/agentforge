@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
   <title>AgentForge</title>
-  <rect width="32" height="32" rx="7" fill="#33251d"/>
-  <path fill="#ffbc86" fill-rule="evenodd" d="M6.5 24 13 8h4l6.5 16h-4.2l-1.5-4.1h-5.6L10.7 24H6.5Zm6.9-7.4h3.3L15 12.1l-1.6 4.5Z"/>
-  <path d="M25 6v7m-3.5-3.5h7" fill="none" stroke="#ffe2c9" stroke-linecap="round" stroke-width="2"/>
+  <rect width="32" height="32" rx="7" fill="#302b19"/>
+  <path fill="#f4d45e" fill-rule="evenodd" d="M6.5 24 13 8h4l6.5 16h-4.2l-1.5-4.1h-5.6L10.7 24H6.5Zm6.9-7.4h3.3L15 12.1l-1.6 4.5Z"/>
+  <path d="M25 6v7m-3.5-3.5h7" fill="none" stroke="#fff0ac" stroke-linecap="round" stroke-width="2"/>
 </svg>
