@@ -137,14 +137,21 @@ function controls() {
                     'claude-model-custom','codex-model-custom','openrouter-model']) {
     $(id).disabled = pending || active();
   }
-  $('start').disabled = pending || active() || coordinator==='openrouter';
-  $('start').title = coordinator==='openrouter' ? 'OpenRouter: скористайся кнопкою запуску чату в блоці «Черга»' : '';
+  const hasTask = Boolean($('prompt').value.trim());
+  const opensChat = coordinator === 'openrouter';
+  $('start').hidden = opensChat;
+  $('start').disabled = pending || active() || !hasTask || opensChat;
+  const hint = opensChat ? 'Для OpenRouter відкрий чат кнопкою нижче.' :
+    active() ? 'Уже виконується задача.' :
+    !hasTask ? 'Спочатку опиши бажаний результат.' : 'Поточні налаштування застосуються під час запуску.';
+  if ($('start-hint').textContent !== hint) $('start-hint').textContent = hint;
   $('tp-launch').hidden = coordinator!=='openrouter';
   $('launch-chat').disabled = pending || !connected || !setup?.chat_launch;
   $('launch-chat').title = setup?.chat_launch ? '' : 'Автозапуск доступний на Windows. Скопіюй команду.';
   renderTopPanel();
   $('stop').hidden = !(active() || status?.local_scheduler);
   $('stop').disabled = pending || !connected || !(active() || status?.local_scheduler) || status.run.state === 'stopping';
+  $('top-panel').hidden = page !== 'overview' || !(active() || status?.local_scheduler);
   $('pause').disabled = pending || !connected || !(active() || status?.local_scheduler);
   $('pause').textContent = status?.queue === 'paused' ? 'Відновити чергу' : 'Пауза черги';
 }
@@ -199,13 +206,14 @@ function route(next, load = true) {
     else button.removeAttribute('aria-current');
   }
   const shown = {
-    overview:['launch-board','work-status','top-panel','swarm-config','compose','native-sessions','system','agents','session','recent'],
+    overview:['launch-board','work-status','swarm-config','compose','native-sessions','system','agents','session','recent'],
     agents:['agents','agent-inspector'],tasks:['desk','tasks'],console:splitConsole?['desk','console','tasks','split']:['desk','console'],
     history:['history'],settings:['settings'],
   };
   for (const id of ['launch-board','work-status','top-panel','swarm-config','native-sessions','compose','system','agents','session','recent','agent-inspector','desk','console','tasks','split','history','settings']) {
     $(id).hidden = !shown[next].includes(id);
   }
+  $('top-panel').hidden = next !== 'overview' || !(active() || status?.local_scheduler);
   $('desk').classList.toggle('single',next!=='console' || !splitConsole);
   $('console-tasks').setAttribute('aria-pressed',String(splitConsole));
   if (next==='history') action(()=>loadHistory())();
@@ -510,7 +518,7 @@ let workerFallbacks = [];
 let workerNames = [];
 let workerRoles = [];
 const activeSlots = values => Array.from({length:workerCount}, (_,index)=>values[index] || '');
-const chosenWorkers = () => activeSlots(workerModels).filter(Boolean);
+
 function renderWorkerCatalog() {
   const rows = workerCatalog || [];
   const coordinator = $('openrouter-model');
@@ -532,7 +540,11 @@ function renderWorkerCatalog() {
   };
   coordinator.onchange = () => { openrouterModel = coordinator.value; workerSelectionDirty = true; showStatus(); };
   showStatus();
-  $('worker-count').textContent = workerCount + ' / 5';
+  const manual = activeSlots(workerModels).filter(Boolean).length;
+  const slots = workerCount === 1 ? 'воркер' : workerCount < 5 ? 'воркери' : 'воркерів';
+  $('worker-count').textContent = workerCount + ' ' + slots;
+  const catalogNote = $('catalog-status');
+  if (workerCatalog && !catalogNote.dataset.error) catalogNote.textContent = 'Каталог: ' + rows.length + ' моделей · Автоматично: ' + (workerCount-manual) + ' · Вручну: ' + manual;
   $('add-worker').disabled = workerCount >= 5;
   $('worker-model-slots').replaceChildren(...Array.from({length:workerCount}, (_, index)=>{
     const label = element('div', null, 'catalog-model');
@@ -541,7 +553,7 @@ function renderWorkerCatalog() {
     const select = element('select');
     const model = workerModels[index] || '';
     select.setAttribute('aria-label', 'Модель воркера '+(index+1));
-    select.append(new Option('Автоматичний вибір', ''));
+    select.append(new Option('Модель автоматично', ''));
     for (const row of rows) select.append(new Option(row.name, row.id));
     if (model && !rows.some(row=>row.id===model)) select.append(new Option(model,model));
     select.value = model;
@@ -613,12 +625,12 @@ function renderWorkerCatalog() {
 async function loadWorkerCatalog(force=false) {
   if (workerCatalog && !force) return;
   if (workerCatalogRequest) return workerCatalogRequest;
+  delete $('catalog-status').dataset.error;
   $('catalog-status').textContent='Завантаження каталогу…';
   workerCatalogRequest=(async()=>{
     try {
       workerCatalog=await api('model-catalog');
-      $('catalog-status').textContent=workerCatalog.length+' безкоштовних моделей · '+chosenWorkers().length+' вибрано';
-    } catch(error) { $('catalog-status').textContent=error.message; }
+    } catch(error) { $('catalog-status').dataset.error='true'; $('catalog-status').textContent=error.message; }
     finally { workerCatalogRequest=null;renderWorkerCatalog(); }
   })();
   return workerCatalogRequest;
@@ -708,7 +720,7 @@ $('save-settings').onclick = async () => {
     workerSelectionDirty = false;
     await loadSetup();
     message.dataset.tone = 'good';
-    message.textContent = 'Конфігурацію застосовано.';
+    message.textContent = 'Налаштування збережено.';
   } catch (error) {
     message.dataset.tone = 'bad';
     message.textContent = error.message;

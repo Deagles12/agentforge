@@ -221,7 +221,7 @@ function session(run,workers) {
   const stages = snapshot?.stages;
   if (!run.id) {
     if (sessionSignature !== 'idle') {
-      fallback('session-summary','Запусти задачу, щоб побачити етапи вебсесії.');
+      fallback('session-summary','Зараз нічого не виконується. Тут з’являться етап роботи, тести й повторні спроби.');
       sessionSignature = 'idle';
     }
     return;
@@ -260,7 +260,7 @@ export function renderOverviewStatus(value,{openAgent,openSession}) {
   snapshot = value;
   observedAt = Date.now()/1000;
   const run = value.run;
-  display('run-state',stateLabel(run.state));
+  display('run-state',run.id ? stateLabel(run.state) : 'Без активної сесії');
   $('run-state').dataset.tone = run.state === 'failed' ? 'bad' : active(run.state) || run.state === 'completed' ? 'good' : 'unknown';
   renderWorkers(topologyWorkers(value),run,openAgent,openSession);
   session(run,runWorkers(value));

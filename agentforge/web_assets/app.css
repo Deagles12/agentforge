@@ -489,3 +489,28 @@ kbd { font:11px Consolas,monospace; border:1px solid var(--line-strong); padding
   #nav button[aria-current=page] { border-color:Highlight; }
   #connection::before { border:1px solid currentColor; }
 }
+/* The task prompt and its primary action stay ahead of optional settings. */
+#launch-board .prompt-label { font-size:13px; font-weight:600; color:var(--muted); }
+#launch-board #compose .compose-actions { gap:7px 9px; justify-content:flex-start; }
+#launch-board .quick-provider { flex:none; min-height:34px; }
+#launch-board .quick-model { min-width:0; flex:1 1 110px; }
+#launch-board .composer-shortcut { margin-right:0; }
+#launch-board #start-hint { min-height:18px; }
+#launch-board #swarm-details { margin-top:3px; }
+#launch-board #swarm-details .swarm-coordinator h3 { margin:0 0 6px; font-size:13px; }
+#launch-board #swarm-details .config-help { display:block; line-height:1.35; }
+#launch-board .launch-advanced { border-top:1px solid var(--line); padding-top:9px; }
+#launch-board .launch-advanced label { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+#launch-board .launch-profile { padding:2px 0; }
+#launch-board .launch-save { padding-top:8px; border-top:1px solid var(--line); justify-content:space-between; }
+#launch-board #tp-launch { border-top:1px solid var(--line); padding-top:9px; }
+#launch-board #tp-launch small { flex:1 0 100%; }
+@media (max-width:640px) {
+  #launch-board #compose .compose-actions { display:grid; grid-template-columns:minmax(0,1fr) auto; }
+  #launch-board .compose-actions .quick-provider { grid-column:1/-1; }
+  #launch-board #tp-coordinator { order:0; padding:0; }
+  #launch-board .compose-actions #stop { grid-column:1; width:max-content; }
+  #launch-board .compose-actions #start { grid-column:2; justify-self:end; }
+  #launch-board .compose-actions:has(#stop:not([hidden])) .quick-model { grid-column:1/-1; }
+  #launch-board .compose-actions .composer-shortcut { display:none; }
+}

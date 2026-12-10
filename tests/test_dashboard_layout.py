@@ -58,3 +58,12 @@ class DashboardLayoutTests(unittest.TestCase):
             self.assertIn("launch-board", self.layout.ids[control][1])
         for control in ("top-panel", "run-state", "session"):
             self.assertIn("work-status", self.layout.ids[control][1])
+
+    def test_task_and_start_precede_settings_even_with_disclosure_open(self):
+        self.assertIn('compose', self.layout.ids['start'][1])
+        self.assertIn('compose', self.layout.ids['default-coordinator'][1])
+        self.assertIn('swarm-details', self.layout.ids['save-settings'][1])
+        self.assertNotIn('work-status', self.layout.ids['native-mode'][1])
+        keys = list(self.layout.ids)
+        self.assertLess(keys.index('prompt'), keys.index('default-coordinator'))
+        self.assertLess(keys.index('start'), keys.index('swarm-details'))
