@@ -16,4 +16,4 @@ agentforge = "agentforge.cli:main"
 packages = ["agentforge"]
 
 [tool.setuptools.package-data]
-agentforge = ["web_assets/*.html", "web_assets/*.css", "web_assets/js/*.js"]
+agentforge = ["web_assets/*.html", "web_assets/*.css", "web_assets/*.svg", "web_assets/js/*.js"]

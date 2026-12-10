@@ -1,4 +1,4 @@
-# AgentForge
+# <img src="agentforge/web_assets/brand-mark.svg" width="32" height="32" alt=""> AgentForge
 
 **A local AI agent orchestration and monitoring platform for coding workflows.**
 
@@ -14,7 +14,7 @@ AgentForge is designed to keep planning, review, and integration in the main cod
 - Free OpenRouter worker catalog and saved swarm configurations.
 - Project-scoped task queues with a shared scheduler, integration-gated dependencies, automatic worker recovery and isolated Git worktrees (not an OS sandbox, see Known limitations).
 - Coordinator-controlled validation, review, and integration of worker changes.
-- Local dashboard with system health, active sessions, agent inspection, task history, logs, and usage charts.
+- Local dashboard with system health, active sessions, agent inspection, task history, and live logs.
 - Persistent SQLite state and live updates through Server-Sent Events (SSE).
 - Optional standalone prompt execution using Codex or Claude Code.
 - Pluggable worker harnesses (OpenCode by default; experimental direct OpenRouter and OpenAI-compatible adapters).

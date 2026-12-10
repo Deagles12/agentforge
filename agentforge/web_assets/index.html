@@ -6,6 +6,8 @@
 <meta name="agentforge-token" content="__AF_TOKEN__">
 <meta name="agentforge-stream" content="__AF_STREAM__">
 <title>AgentForge</title>
+<meta name="theme-color" content="#151514">
+<link rel="icon" type="image/svg+xml" href="/brand-mark.svg">
 <link rel="stylesheet" href="/app.css">
 <script type="module" src="/js/app.js"></script>
 </head>
@@ -13,21 +15,22 @@
 <a class="skip-link" href="#main">До вмісту</a>
 <header class="top">
   <button id="nav-toggle" data-icon="menu" aria-label="Згорнути навігацію" aria-expanded="true" type="button"></button>
-  <div class="brand"><svg class="brand-mark" viewBox="0 0 28 28" aria-hidden="true"><path d="m14 4 9 5v10l-9 5-9-5V9zM5 9l9 5 9-5m-9 5v10M9.5 6.5l9 5"/></svg><strong>AgentForge</strong></div>
+  <div class="brand"><img class="brand-mark" src="/brand-mark.svg" width="32" height="32" alt=""><strong>AgentForge</strong></div>
   <span class="top-divider" aria-hidden="true"></span>
-  <span id="workspace" class="workspace">workspace</span>
-  <select id="project-select" aria-label="Проєкт" hidden></select>
+  <div class="project-context"><span data-icon="folder" class="project-icon" aria-hidden="true"></span>
+    <span id="workspace" class="workspace">Робоча папка</span>
+    <select id="project-select" aria-label="Проєкт" hidden></select>
+  </div>
   <span id="connection" role="status">Підключення…</span>
 </header>
 <nav id="nav" aria-label="Розділи">
-  <div class="nav-caption" aria-hidden="true">Робоча зона</div>
+  <div class="nav-caption" aria-hidden="true">Робота</div>
   <button data-page="overview"><span data-icon="overview" aria-hidden="true"></span><span>Огляд</span></button>
   <button data-page="agents"><span data-icon="agents" aria-hidden="true"></span><span>Агенти</span></button>
   <button data-page="tasks"><span data-icon="tasks" aria-hidden="true"></span><span>Завдання</span></button>
   <button data-page="console"><span data-icon="terminal" aria-hidden="true"></span><span>Консоль</span></button>
-  <div class="nav-caption" aria-hidden="true">Архів</div>
+  <div class="nav-caption" aria-hidden="true">Простір</div>
   <button data-page="history"><span data-icon="clock" aria-hidden="true"></span><span>Історія</span></button>
-  <div class="nav-caption" aria-hidden="true">Керування</div>
   <button data-page="settings"><span data-icon="settings" aria-hidden="true"></span><span>Налаштування</span></button>
 </nav>
 <main id="main" tabindex="-1" data-view="overview">
@@ -37,7 +40,7 @@
   <div class="view-heading secondary-heading" data-heading="console"><h1>Консоль</h1><p>Події координатора, воркерів і перевірок у реальному часі.</p></div>
   <p id="notice" role="status" hidden></p>
   <section id="launch-board" class="panel" aria-labelledby="launch-title">
-    <h2 id="launch-title">Нове завдання</h2>
+    <h2 id="launch-title"><span class="section-icon" data-icon="launch" aria-hidden="true"></span>Нове завдання</h2>
     <div id="swarm-config" aria-label="Конфігурація рою">
       <div class="launch-setup">
         <label class="quick-provider" for="default-coordinator">Координатор
@@ -52,7 +55,7 @@
     <fieldset id="codex-settings" class="coordinator-settings">
       <legend>Codex</legend>
       <label>Модель <select id="codex-model"></select></label>
-      <input id="codex-model-custom" aria-label="Ідентифікатор моделі Codex" maxlength="100" hidden>
+      <input id="codex-model-custom" aria-label="Назва моделі Codex" maxlength="100" hidden>
       <label>Reasoning effort <select id="codex-effort"><option value="">Стандартний</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option></select></label>
       <small id="codex-diagnostics"></small>
     </fieldset>
@@ -60,7 +63,7 @@
       <legend>Claude Code</legend>
       <label>Авторизація <select id="claude-auth"><option value="account">Штатний вхід Claude</option><option value="api">Anthropic API</option></select></label>
       <label>Модель <select id="claude-model"></select></label>
-      <input id="claude-model-custom" aria-label="Ідентифікатор моделі Claude" maxlength="100" hidden>
+      <input id="claude-model-custom" aria-label="Назва моделі Claude" maxlength="100" hidden>
       <label>Effort <select id="claude-effort"><option value="">Стандартний</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option><option>max</option></select></label>
       <small id="claude-diagnostics"></small>
       <div class="row"><button id="claude-model-list" type="button">Оновити моделі</button><small id="claude-model-status"></small><small id="claude-effort-status"></small></div>
@@ -90,14 +93,14 @@
     <form id="compose" class="compose-body" aria-labelledby="launch-title">
     <textarea id="prompt" rows="3" maxlength="24000" aria-label="Опиши завдання" aria-describedby="run-feedback" placeholder="Напиши, що потрібно зробити…"></textarea>
     <label id="anthropic-consent" hidden><input id="anthropic-approved" type="checkbox"> <span id="anthropic-consent-text"></span></label>
-    <div class="row compose-actions"><small class="composer-shortcut"><kbd>Ctrl</kbd> + <kbd>Enter</kbd></small><button id="stop" type="button" disabled>Зупинити</button><button id="start" class="primary" type="submit" aria-keyshortcuts="Control+Enter"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m10 8 6 4-6 4z"/></svg>Виконати</button></div>
+    <div class="row compose-actions"><small class="composer-shortcut"><kbd>Ctrl</kbd> + <kbd>Enter</kbd></small><button id="stop" type="button" disabled>Зупинити</button><button id="start" class="primary" type="submit" aria-keyshortcuts="Control+Enter"><span data-icon="launch" aria-hidden="true"></span>Запустити</button></div>
     <p id="run-feedback" role="status" aria-live="polite" hidden></p>
     <div id="live-reply" hidden><h2>Відповідь координатора</h2><pre id="run-reply"></pre></div>
     </form>
   </section>
   <section id="work-status" class="panel" aria-label="Стан виконання">
   <section id="session">
-    <div class="heading"><h2>Поточна сесія</h2><span id="run-state" role="status">Очікування</span></div>
+    <div class="heading"><h2><span class="section-icon" data-icon="activity" aria-hidden="true"></span>Поточна сесія</h2><span id="run-state" role="status">Очікування</span></div>
     <div id="session-summary"></div>
   </section>
   <section id="top-panel" aria-label="Черга">
@@ -114,7 +117,7 @@
   </section>
   </section>
   <section id="agents" class="panel">
-    <div class="heading"><h2>Виконавці</h2></div>
+    <div class="heading"><h2><span class="section-icon" data-icon="agents" aria-hidden="true"></span>Виконавці</h2></div>
     <div id="swarm"></div>
   </section>
   <section id="native-sessions" class="panel" hidden><div class="heading"><h2>Підключені чат-сесії</h2></div><div id="native-session-list"></div></section>
@@ -125,7 +128,7 @@
     <section class="panel agent-log"><div class="heading"><h2>Журнал агента</h2><button id="agent-older" type="button" hidden>Попередні події</button></div><ol id="agent-events" tabindex="0" aria-label="Події агента"></ol></section>
   </section>
   <section id="recent" class="panel">
-    <div class="heading"><h2>Останні події</h2><button id="open-console">Відкрити консоль</button></div>
+    <div class="heading"><h2><span class="section-icon" data-icon="stream" aria-hidden="true"></span>Останні події</h2><button id="open-console">Відкрити консоль</button></div>
     <ol id="overview-events"></ol>
   </section>
   <details id="overview-extra" class="overview-extra">

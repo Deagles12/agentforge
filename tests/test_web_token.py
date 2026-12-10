@@ -40,6 +40,16 @@ class TokenTests(MonitoringBase):
         self.assertNotIn('__AF_', page)
         self.assertNotIn(self.dashboard.web_token.encode(), self.raw('/js/app.js').read())
 
+    def test_brand_mark_is_shared_by_the_header_and_favicon(self):
+        page = self.raw('/').read().decode()
+        self.assertIn('<title>AgentForge</title>', page)
+        self.assertIn('rel="icon" type="image/svg+xml" href="/brand-mark.svg"', page)
+        self.assertIn('src="/brand-mark.svg"', page)
+        response = self.raw('/brand-mark.svg')
+        self.assertEqual(response.status, 200)
+        self.assertTrue(response.getheader('Content-Type').startswith('image/svg+xml'))
+        self.assertIn(b'viewBox="0 0 32 32"', response.read())
+
     def test_stream_ticket_works_only_for_the_stream(self):
         ticket = self.dashboard.stream_token
         self.assertNotEqual(ticket, self.dashboard.web_token)
