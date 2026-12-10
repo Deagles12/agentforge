@@ -1,7 +1,6 @@
 import {$, date, details, element, num} from './api.js';
 import {attemptText, lifecycle, paintState, stateLabel, tickCountdowns} from './tasks.js';
-import {eventIcon, icon, setIconText, statusIcon} from './icons.js';
-import {isDashboardEvent} from './console.js';
+import {icon, setIconText, statusIcon} from './icons.js';
 import {runWorkers, topologyWorkers} from './topology.js';
 
 let snapshot;
@@ -276,35 +275,10 @@ export function tickOverview() {
     node.textContent = duration(Number(node.dataset.since));
   }
 }
-let recentSignature;
-export function renderRecentEvents(rows) {
+export function updateMcpHealth(rows) {
   const mcp = rows.findLast(row=>row.source==='mcp' && row.run_id===snapshot?.run?.id);
   if (recentMcp?.id !== mcp?.id) {
     recentMcp = mcp;
     renderHealth();
   }
-  const picked = new Map();
-  for (const row of [...rows].reverse()) {
-    if (!isDashboardEvent(row)) continue;
-    const key = JSON.stringify([row.run_id,row.task_id,row.type,row.source,row.message]);
-    if (!picked.has(key)) picked.set(key,row);
-    if (picked.size === 8) break;
-  }
-  const signature = [...picked.values()].map(row=>row.id).join(",");
-  if (signature === recentSignature) return;
-  recentSignature = signature;
-  const events = [...picked.values()].map(event=>{
-    const item = element('li');
-    const clock = element('time',new Date(event.at*1000).toLocaleTimeString('uk-UA'));
-    clock.dateTime = new Date(event.at*1000).toISOString();
-    const label = {
-      'run.starting':'Сесію створено','run.running':'Координатора запущено',
-      'run.completed':'Сесію завершено','run.cancelled':'Сесію зупинено',
-      'run.failed':'Помилка сесії','run.interrupted':'Сесію перервано',
-    }[event.type] || event.message;
-    item.append(clock,setIconText(element('span'),eventIcon(event),label));
-    item.dataset.tone = event.level==='error'?'bad':['warn','warning'].includes(event.level)?'warn':'unknown';
-    return item;
-  });
-  $('overview-events').replaceChildren(...(events.length?events:[element('li','Важливих подій ще немає.')]));
 }

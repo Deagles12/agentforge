@@ -79,6 +79,7 @@
     </fieldset>
     </div>
     <div class="row compose-actions">
+      <a id="worker-jump" href="#swarm-config" class="quiet-link"><span class="icon-slot" data-icon="worker" aria-hidden="true"></span>Воркери</a>
       <small id="start-hint">Спочатку опиши бажаний результат.</small>
       <small class="composer-shortcut"><kbd>Ctrl</kbd> + <kbd>Enter</kbd></small>
       <button id="stop" type="button" disabled><span class="icon-slot" data-icon="stop" aria-hidden="true"></span>Зупинити</button><button id="start" class="primary" type="submit" aria-keyshortcuts="Control+Enter"><span data-icon="launch" aria-hidden="true"></span>Запустити задачу</button>
@@ -105,7 +106,7 @@
     </div>
   </section>
   </section>
-  <section id="swarm-config" class="panel" aria-labelledby="config-title">
+  <section id="swarm-config" tabindex="-1" class="panel" aria-labelledby="config-title">
     <div class="heading config-heading"><h2 id="config-title"><span class="icon-slot" data-icon="worker" data-icon-size="20" aria-hidden="true"></span>Воркери</h2><small id="worker-count" aria-live="polite"></small></div>
     <div class="visible-config-grid">
     <div class="worker-configuration">
@@ -126,7 +127,7 @@
       <div class="row launch-save"><small>Зміни застосуються під час запуску.</small><button id="save-settings" class="apply-swarm" type="button"><span data-icon="check"></span>Зберегти за замовчуванням</button></div>
       <p id="swarm-feedback" role="status" hidden></p>
   </section>
-  <section id="agents" class="panel">
+  <section id="agents" tabindex="-1" class="panel">
     <div class="heading"><h2><span class="section-icon" data-icon="agents" aria-hidden="true"></span>Воркери у виконанні</h2></div>
     <div id="swarm"></div>
   </section>
@@ -137,21 +138,21 @@
     <section class="panel agent-results"><h2>Статистика та результати</h2><div id="agent-stats"></div><h2>Історія моделі</h2><div id="agent-history"></div></section>
     <section class="panel agent-log"><div class="heading"><h2><span class="icon-slot" data-icon="stream" data-icon-size="18" aria-hidden="true"></span>Журнал агента</h2><button id="agent-older" type="button" hidden>Попередні події</button></div><ol id="agent-events" tabindex="0" aria-label="Події агента"></ol></section>
   </section>
-  <section id="recent" class="panel">
-    <div class="heading"><h2><span class="section-icon" data-icon="stream" aria-hidden="true"></span>Останні події</h2><button id="open-console"><span class="icon-slot" data-icon="terminal" aria-hidden="true"></span>Відкрити консоль</button></div>
-    <ol id="overview-events"></ol>
-  </section>
   <div id="desk" class="desk" hidden>
     <section id="tasks" class="panel">
       <div class="heading"><h2>Завдання агентів</h2></div>
       <div class="row controls">
         <input id="task-search" type="search" aria-label="Пошук завдань" placeholder="Назва або ID">
         <select id="task-filter" aria-label="Стан завдань"><option value="">Усі</option><option value="queued">У черзі</option><option value="running">Працюють</option><option value="testing">Тестуються</option><option value="reviewing">Очікують рев’ю</option><option value="accepted">Прийняті</option><option value="failed">Помилки</option><option value="cancelled">Скасовані</option><option value="retrying">Очікують повтор</option><option value="exhausted">Спроби вичерпано</option></select>
-        <input id="task-session" aria-label="ID сесії" placeholder="ID сесії">
+        <button id="task-reset" class="filter-reset" type="button" hidden>Скинути</button>
+      </div>
+      <details id="task-advanced" class="advanced-filters">
+        <summary><span data-icon="settings" class="icon-slot" aria-hidden="true"></span>Додаткові фільтри <span id="task-filter-count" class="filter-count" hidden></span></summary>
+        <div class="row controls"><input id="task-session" aria-label="ID сесії" placeholder="ID сесії">
         <input id="task-model" aria-label="Модель" placeholder="Модель">
         <input id="task-attempt" aria-label="Спроба (номер або ID)" placeholder="Спроба" size="8">
-        <select id="task-sort" aria-label="Сортування"><option value="new">Новіші</option><option value="old">Старіші</option></select>
-      </div>
+        <select id="task-sort" aria-label="Сортування"><option value="new">Новіші</option><option value="old">Старіші</option></select></div>
+      </details>
       <div id="task-list"></div>
       <div class="row"><button id="prev">Попередні</button><span id="task-page"></span><button id="next">Наступні</button></div>
       <section id="inspector" hidden aria-label="Деталі завдання"></section>
@@ -160,12 +161,16 @@
       <div class="heading"><h2><span class="icon-slot" data-icon="terminal" data-icon-size="18" aria-hidden="true"></span>Консоль</h2><div class="row"><button id="console-tasks" type="button" aria-pressed="false"><span class="icon-slot" data-icon="tasks" aria-hidden="true"></span>Завдання поруч</button><button id="fullscreen" aria-label="На весь екран" data-tooltip="На весь екран" class="icon-action"><span class="icon-slot" data-icon="expand" aria-hidden="true"></span></button></div></div>
       <div class="row controls">
         <select id="source" aria-label="Тип подій"><option value="">Усі події</option><option value="codex">Codex</option><option value="claude">Claude Code</option><option value="worker">Воркери</option><option value="mcp">MCP</option><option value="system">Система</option><option value="validation">Перевірки</option><option value="review">Рев’ю</option><option value="error">Помилки</option><option value="warning">Попередження</option></select>
-        <input id="event-task" aria-label="ID агента або завдання" placeholder="ID агента / завдання">
+        <input id="event-search" type="search" aria-label="Пошук у журналі" placeholder="Пошук у журналі">
+        <button id="event-reset" class="filter-reset" type="button" hidden>Скинути</button>
+      </div>
+      <details id="event-advanced" class="advanced-filters">
+        <summary><span data-icon="settings" class="icon-slot" aria-hidden="true"></span>Додаткові фільтри <span id="event-filter-count" class="filter-count" hidden></span></summary>
+        <div class="row controls"><input id="event-task" aria-label="ID агента або завдання" placeholder="ID агента / завдання">
         <input id="event-session" aria-label="ID сесії" placeholder="ID сесії">
         <input id="event-model" aria-label="Модель" placeholder="Модель">
-        <input id="event-attempt" aria-label="Спроба (номер або ID)" placeholder="Спроба" size="8">
-        <input id="event-search" type="search" aria-label="Пошук у журналі" placeholder="Пошук у журналі">
-      </div>
+        <input id="event-attempt" aria-label="Спроба (номер або ID)" placeholder="Спроба" size="8"></div>
+      </details>
       <div class="row controls"><button id="older">Старіші події</button><button id="copy" aria-label="Копіювати" data-tooltip="Копіювати" class="icon-action"><span class="icon-slot" data-icon="copy" aria-hidden="true"></span></button><button id="export" aria-label="Експорт" data-tooltip="Експорт" class="icon-action"><span class="icon-slot" data-icon="download" aria-hidden="true"></span></button><label><input id="follow" type="checkbox" checked> Прокрутка</label></div>
       <ol id="events" tabindex="0" aria-label="Журнал подій"></ol>
     </section>
@@ -189,29 +194,33 @@
   </section>
   <section id="settings" class="panel" hidden>
     <div class="heading"><h1>Налаштування</h1></div>
+  <section id="system" class="settings-group" aria-label="Діагностика">
+    <div class="heading"><h2>Стан системи</h2><div class="row"><span id="system-state" role="status">Перевірка…</span><small id="system-readiness"></small></div></div>
+    <div class="row"><button id="open-workspace"><span class="icon-slot" data-icon="folder" aria-hidden="true"></span>Відкрити робочу папку</button><button id="diagnostics"><span class="icon-slot" data-icon="online" aria-hidden="true"></span>Перевірити підключення</button></div>
+    <div id="system-components" class="system-components"></div>
+    <div id="queue-component"></div>
+    <details id="system-details" class="advanced-filters">
+      <summary><span class="icon-slot" data-icon="system" aria-hidden="true"></span>Докладна діагностика</summary>
+      <dl id="health"></dl><ul id="models"></ul>
+    </details>
+    <dialog id="component-dialog"><form method="dialog" class="heading"><h2 id="component-name"></h2><button>Закрити</button></form><div id="component-detail"></div><button id="component-check">Перевірити компоненти</button></dialog>
+  </section>
+    <div class="settings-preferences">
     <div class="settings-group"><h2>Доступ до файлів</h2>
-    <label>Режим <select id="access-mode"><option value="workspace">Workspace Only</option><option value="custom">Custom Access</option><option value="full">Full Access</option></select></label>
+    <label>Режим <select id="access-mode"><option value="workspace">Лише робоча папка</option><option value="custom">Обрані папки</option><option value="full">Повний доступ</option></select></label>
     <label id="access-paths-label" hidden>Абсолютні шляхи до каталогів, по одному на рядок<textarea id="access-paths" rows="3" placeholder="D:\Projects"></textarea></label>
     <small>Права Windows і дозволи CLI діють у всіх режимах. OpenRouter-воркери працюють у своїх Git worktree.</small>
     </div><div class="settings-group"><h2>OpenRouter</h2>
     <label class="consent"><input id="openrouter-consent" type="checkbox"> Постійно дозволяти передачу потрібних файлів проєкту безкоштовним воркерам OpenRouter.</label>
     <label for="key">Ключ OpenRouter</label>
     <div class="row"><input type="password" id="key" autocomplete="off" spellcheck="false" placeholder="Ключ OpenRouter"><button id="save-key"><span class="icon-slot" data-icon="save" aria-hidden="true"></span>Зберегти</button></div>
-    </div><div class="settings-group"><h2>Середовище</h2>
-    <div class="row"><button id="open-workspace"><span class="icon-slot" data-icon="folder" aria-hidden="true"></span>Відкрити робочу папку</button><button id="diagnostics"><span class="icon-slot" data-icon="online" aria-hidden="true"></span>Перевірити підключення</button></div>
-    <dl id="health"></dl>
     </div><div class="settings-group"><h2>Виконання та відновлення</h2>
-    <label>Повтори <input id="retries" type="number" min="0" max="2"></label>
-    <label>Ізоляція воркерів <select id="worker-isolation"><option value="best_effort">best_effort</option><option value="strict">strict</option></select></label>
-    <small>Це НЕ пісочниця ОС: лише перевірки шляхів, git і середовища. strict блокує кроки, яким потрібна пісочниця ОС (її немає).</small>
-    <ul id="models"></ul>
+    <label>Повторні спроби <input id="retries" type="number" min="0" max="2"></label>
+    <label>Ізоляція воркерів <select id="worker-isolation"><option value="best_effort">Базові перевірки</option><option value="strict">Суворий режим</option></select></label>
+    <small>Перевірки шляхів, Git і середовища не замінюють пісочницю ОС. Суворий режим блокує кроки, яким вона потрібна.</small>
+
+    </div>
     </div><div class="settings-save"><button id="save-access" class="primary" type="button"><span class="icon-slot" data-icon="save" aria-hidden="true"></span>Зберегти налаштування</button></div>
-  <section id="system" class="settings-group" aria-label="Діагностика">
-    <div class="heading"><h2>Стан системи</h2><div class="row"><span id="system-state" role="status">Перевірка…</span><small id="system-readiness"></small></div></div>
-    <div id="system-components" class="system-components"></div>
-    <div id="queue-component"></div>
-    <dialog id="component-dialog"><form method="dialog" class="heading"><h2 id="component-name"></h2><button>Закрити</button></form><div id="component-detail"></div><button id="component-check">Перевірити компоненти</button></dialog>
-  </section>
   </section>
 </main>
 <footer id="status-bar"><span id="components">Перевірка середовища…</span><span id="time"></span></footer>

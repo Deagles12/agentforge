@@ -46,7 +46,7 @@ class DashboardLayoutTests(unittest.TestCase):
         self.assertNotIn("tp-slots", self.layout.ids)
 
     def test_operational_controls_stay_outside_diagnostic_disclosure(self):
-        for name in ("compose", "agents", "swarm-config", "pause", "recent"):
+        for name in ("compose", "agents", "swarm-config", "pause"):
             self.assertNotIn("overview-extra", self.layout.ids[name][1])
         self.assertIn("settings", self.layout.ids["system"][1])
 

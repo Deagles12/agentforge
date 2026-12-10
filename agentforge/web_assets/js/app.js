@@ -3,7 +3,7 @@ import {loadHistory,historyRepeat} from './history.js';
 import {$, action, api, element, getProject, notice, num, setProject} from './api.js';
 import {connectEvents, recentStreamRows, showConsole} from './console.js';
 import {loadTasks, stateLabel, taskLabel} from './tasks.js';
-import {renderRecentEvents, renderOverviewStatus, setOverviewHealth, setOverviewStream, tickOverview} from './overview.js';
+import {updateMcpHealth, renderOverviewStatus, setOverviewHealth, setOverviewStream, tickOverview} from './overview.js';
 import {refreshAgents, selectAgent} from './agents.js';
 
 let page = 'overview';
@@ -247,6 +247,7 @@ function syncWorkAreas() {
   if (page === 'overview') {
     $('agents').hidden = !hasLiveWorkers();
     $('swarm-config').hidden = hasLiveWorkers();
+    $('worker-jump').href = hasLiveWorkers() ? '#agents' : '#swarm-config';
   }
   $('top-panel').hidden = !showsSession() || !(active() || status?.local_scheduler);
 }
@@ -346,7 +347,7 @@ function route(next, load = true) {
     console:splitConsole?['work-status','session','desk','console','tasks','split']:['work-status','session','desk','console'],
     history:['history'],settings:['settings','system'],
   };
-  for (const id of ['launch-board','work-status','top-panel','swarm-config','native-sessions','compose','system','agents','session','recent','agent-inspector','desk','console','tasks','split','history','settings']) {
+  for (const id of ['launch-board','work-status','top-panel','swarm-config','native-sessions','compose','system','agents','session','agent-inspector','desk','console','tasks','split','history','settings']) {
     $(id).hidden = !shown[next].includes(id);
   }
   syncWorkAreas();
@@ -394,6 +395,32 @@ separator.onkeydown = event => {
 };
 $('console-tasks').onclick = () => { splitConsole = !splitConsole; route('console'); };
 
+function setupFilterBar(scope, all, advanced, trigger) {
+  const panel = $(scope === 'task' ? 'tasks' : 'console');
+  const count = $(scope+'-filter-count');
+  const reset = $(scope+'-reset');
+  const isActive = id => $(id).value.trim() !== (id === 'task-sort' ? 'new' : '');
+  const update = () => {
+    const n = advanced.filter(isActive).length;
+    count.textContent = String(n);
+    count.hidden = !n;
+    reset.hidden = !all.some(isActive);
+  };
+  panel.addEventListener('input', event => {
+    if (all.includes(event.target.id)) update();
+  });
+  reset.onclick = () => {
+    for (const id of all) $(id).value = id === 'task-sort' ? 'new' : '';
+    $(trigger).dispatchEvent(new Event('input',{bubbles:true}));
+    $(scope+'-search').focus();
+  };
+  update();
+}
+const taskAdvanced = ['task-session','task-model','task-attempt','task-sort'];
+const eventAdvanced = ['event-task','event-session','event-model','event-attempt'];
+setupFilterBar('task',['task-search','task-filter',...taskAdvanced],taskAdvanced,'task-search');
+setupFilterBar('event',['event-search','source',...eventAdvanced],eventAdvanced,'event-model');
+
 const openAgent = id => action(async () => { route('agents',false); await selectAgent(id); await refreshAgents(status); })();
 const overviewActions = {
   openAgent,
@@ -404,7 +431,6 @@ const overviewActions = {
 };
 let lastAgentRefresh = 0;
 let lastNativeRefresh = 0;
-$('open-console').onclick = () => route('console');
 
 let refreshAgain = false;
 async function refresh() {
@@ -423,7 +449,7 @@ async function refresh() {
     renderRunStatus();
     components();
     controls();
-    if (showsSession()) renderRecentEvents(recentStreamRows());
+    if (showsSession()) updateMcpHealth(recentStreamRows());
     if (page === 'overview') {
       if (Date.now()-lastNativeRefresh >= 4000) {
         lastNativeRefresh = Date.now();

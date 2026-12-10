@@ -207,9 +207,10 @@ export async function connectEvents(onUpdate, onConnection) {
   });
 }
 export function filterEvents(task) {
-  $('event-task').value = task;
-  needsRender = true;
-  showConsole();
+  const input = $('event-task');
+  input.value = task;
+  if (task) $('event-advanced').open = true;
+  input.dispatchEvent(new Event('input',{bubbles:true}));
 }
 async function narrow() {
   const revision = ++filterRevision;
