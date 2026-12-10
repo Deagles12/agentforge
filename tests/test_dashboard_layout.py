@@ -83,7 +83,16 @@ class DashboardLayoutTests(unittest.TestCase):
             if 'swarm-config' in parents:
                 self.assertNotEqual(tag, 'details')
                 if tag == 'select':
-                    self.assertGreater(int(self.layout.attrs[name].get('size','1')), 1)
+                    self.assertIn('hidden', self.layout.attrs[name])
         app = (ASSETS / 'js' / 'app.js').read_text(encoding='utf8')
         self.assertNotIn("element('details')", app)
-        self.assertIn('select.size = 3', app)
+        self.assertIn('updateModelPicker(select,', app)
+
+
+    def test_launch_controls_live_with_prompt_and_settings_remain_separate(self):
+        for name in ('provider-choices','effort-choices','mode-choices','codex-model','claude-model'):
+            self.assertIn('compose', self.layout.ids[name][1])
+        for name in ('worker-model-slots','profile-choices'):
+            self.assertIn('swarm-config', self.layout.ids[name][1])
+        for name in ('console','tasks'):
+            self.assertIn('desk', self.layout.ids[name][1])

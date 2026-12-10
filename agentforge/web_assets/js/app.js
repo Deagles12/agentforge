@@ -17,6 +17,8 @@ let splitConsole = false;
 let streamOnline = false;
 const activeStates = ['starting','running','stopping'];
 const active = () => activeStates.includes(status?.run?.state);
+const hasLiveWorkers = () => active() || Boolean(status?.local_scheduler && status?.active);
+const showsSession = () => ['overview','tasks','agents','console'].includes(page);
 const coordinatorName = value => ({claude:'Claude Code',openrouter:'OpenRouter',codex:'Codex'})[value] || 'Codex';
 const storage = {
   get(key) { try { return localStorage.getItem(key); } catch { return null; } },
@@ -28,6 +30,75 @@ const customMode = new Set();
 const modelScope = coordinator => coordinator === 'claude' ? ($('claude-auth').value === 'api' ? 'api' : 'account') : 'codex';
 function modelKey(scope) { return 'agentforge.model.'+scope; }
 function modelValue(coordinator) { return storage.get(modelKey(modelScope(coordinator))) || ''; }
+const modelPickers = new WeakMap();
+function updateModelPicker(select, label = 'Модель координатора') {
+  let sync = modelPickers.get(select);
+  if (sync) { sync(); return; }
+  select.hidden = true;
+  const pane = element('div',null,'model-picker');
+  const search = element('input');
+  search.type = 'search';
+  search.setAttribute('aria-label','Пошук: '+label);
+  search.autocomplete = 'off';
+  const results = element('div',null,'choice-buttons model-results');
+  results.setAttribute('role','group');
+  results.setAttribute('aria-label',label);
+  const note = element('small',null,'model-note');
+  pane.append(search,results,note);
+  select.after(pane);
+  let signature;
+  function listOptions() {
+    const query = search.value.trim().toLocaleLowerCase();
+    const options = [...select.options].filter(o=>!o.disabled);
+    const selected = options.find(o=>o.value===select.value);
+    const found = options.filter(o=>[o.text,o.value].some(s=>s.toLocaleLowerCase().includes(query)));
+    const shown = query ? found.slice(0,5) : options.length <= 3 ? options :
+      [...new Set([selected,options[0],options.find(o=>o.value==='__custom'),...options.slice(1,3)].filter(Boolean))].slice(0,3);
+    return {shown,total:found.length,query};
+  }
+  function choose(option) {
+    if (select.disabled) return;
+    if (select.value !== option.value) {
+      select.value = option.value;
+      select.dispatchEvent(new Event('change',{bubbles:true}));
+    }
+    search.value = '';
+    sync();
+    results.querySelector('[aria-pressed=true]')?.focus();
+  }
+  sync = () => {
+    const {shown,total,query} = listOptions();
+    search.hidden = select.options.length <= 3;
+    search.disabled = select.disabled;
+    search.placeholder = 'Пошук серед '+select.options.length+' моделей…';
+    const next = JSON.stringify([shown.map(o=>[o.value,o.text]),total,query,select.value,select.disabled]);
+    if (signature === next) return;
+    signature = next;
+    results.replaceChildren(...shown.map(option=>{
+      const button = element('button',option.text);
+      button.type = 'button';
+      button.disabled = select.disabled;
+      button.title = option.text;
+      button.setAttribute('aria-pressed',String(select.value===option.value));
+      button.onclick = () => choose(option);
+      return button;
+    }));
+    note.textContent = query && !total ? 'Нічого не знайдено.' : query && total > shown.length ? 'Уточни пошук: '+total+' збігів.' : '';
+    note.hidden = !note.textContent;
+  };
+  search.oninput = sync;
+  search.onkeydown = event => {
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!event.repeat && event.target.value.trim()) {
+      const first = listOptions().shown[0];
+      if (first) choose(first);
+    }
+  };
+  modelPickers.set(select,sync);
+  sync();
+}
 function renderModelFields() {
   for (const [id,coordinator] of [['codex-model','codex'],['claude-model','claude']]) {
     const scope = modelScope(coordinator);
@@ -40,6 +111,7 @@ function renderModelFields() {
       new Option('Власний ідентифікатор','__custom')];
     $(id).replaceChildren(...controls);
     $(id).value = custom?'__custom':model;
+    updateModelPicker($(id));
     const input = $(id+'-custom');
     input.hidden = !custom;
     if (document.activeElement!==input || input.dataset.scope!==scope) input.value = custom?model:'';
@@ -52,6 +124,7 @@ function renderModelFields() {
     option.disabled = Boolean(option.value && Array.isArray(match?.effort) && !match.effort.includes(option.value));
   }
   if ($('claude-effort').selectedOptions[0]?.disabled) $('claude-effort').value='';
+  renderLaunchChoices();
 
 }
 function selectModel(coordinator,value,custom=false) {
@@ -129,7 +202,7 @@ function feedback(message='',tone='unknown') {
 }
 function renderChoiceBar(select, group) {
   const options = [...select.options];
-  const key = JSON.stringify(options.map(o=>[o.value,o.text,o.disabled]));
+  const key = JSON.stringify([select.id,options.map(o=>[o.value,o.text,o.disabled])]);
   if (key !== group.dataset.options) {
     group.dataset.options = key;
     group.replaceChildren(...options.map(option=>{
@@ -151,6 +224,21 @@ function renderChoiceBar(select, group) {
     button.setAttribute('aria-pressed',String(select.value === option.value));
   });
 }
+function renderLaunchChoices() {
+  const provider = $('default-coordinator').value;
+  const effort = provider === 'openrouter' ? null : $(provider+'-effort');
+  $('effort-control').hidden = !effort;
+  if (effort) renderChoiceBar(effort,$('effort-choices'));
+  renderChoiceBar($('native-mode'),$('mode-choices'));
+  renderChoiceBar($('claude-auth'),$('auth-choices'));
+}
+function syncWorkAreas() {
+  if (page === 'overview') {
+    $('agents').hidden = !hasLiveWorkers();
+    $('swarm-config').hidden = hasLiveWorkers();
+  }
+  $('top-panel').hidden = !showsSession() || !(active() || status?.local_scheduler);
+}
 function controls() {
   const coordinator = $('default-coordinator').value;
   const options = coordinatorOptions(coordinator);
@@ -158,7 +246,7 @@ function controls() {
   $('anthropic-consent').hidden = !requiresBilling(coordinator,options);
   $('anthropic-consent-text').textContent = apiMode?'Дозволяю платні запити Anthropic API для цієї сесії.':'Дозволяю можливе використання платних кредитів Claude для Fable.';
   for (const id of ['default-coordinator','claude-auth','claude-model','codex-model','claude-effort','codex-effort',
-                    'claude-model-custom','codex-model-custom','openrouter-model']) {
+                    'claude-model-custom','codex-model-custom','openrouter-model','native-mode']) {
     $(id).disabled = pending || active();
   }
   const hasTask = Boolean($('prompt').value.trim());
@@ -173,18 +261,17 @@ function controls() {
   $('launch-chat').disabled = pending || !connected || !setup?.chat_launch;
   $('launch-chat').title = setup?.chat_launch ? '' : 'Автозапуск доступний на Windows. Скопіюй команду.';
   renderChoiceBar($('default-coordinator'),$('provider-choices'));
+  renderLaunchChoices();
+  for (const id of ['codex-model','claude-model','openrouter-model']) updateModelPicker($(id));
+  syncWorkAreas();
   renderTopPanel();
   $('stop').hidden = !(active() || status?.local_scheduler);
   $('stop').disabled = pending || !connected || !(active() || status?.local_scheduler) || status.run.state === 'stopping';
-  $('top-panel').hidden = page !== 'overview' || !(active() || status?.local_scheduler);
   $('pause').disabled = pending || !connected || !(active() || status?.local_scheduler);
   $('pause').textContent = status?.queue === 'paused' ? 'Відновити чергу' : 'Пауза черги';
 }
 function renderTopPanel() {
-  const coordinator = $('default-coordinator').value;
-  const model = coordinator==='openrouter' ? openrouterModel : modelValue(coordinator);
   const text = (id,value) => { if ($(id).textContent!==value) $(id).textContent = value; };
-  text('tp-coordinator',model || 'Стандартна модель');
   $('tp-queue').dataset.tone = status?.queue === 'paused' ? 'warn' : status?.queue ? 'good' : 'unknown';
   text('tp-queue',status?.queue==='paused'?'на паузі':status?.queue ? 'працює' : '—');
 }
@@ -242,25 +329,24 @@ function route(next, load = true) {
   primaryNav.forEach(button => currentButton(button,button.dataset.page === section));
   executionNav.forEach(button => currentButton(button,inExecution && button.dataset.executionPage === next));
   const shown = {
-    overview:['launch-board','work-status','swarm-config','compose','native-sessions','agents','session','recent'],
-    agents:['agents','agent-inspector'],tasks:['desk','tasks'],console:splitConsole?['desk','console','tasks','split']:['desk','console'],
+    overview:['launch-board','work-status','swarm-config','compose','native-sessions','agents','session'],
+    agents:['work-status','session','agents','agent-inspector'],
+    tasks:['work-status','session','desk','tasks','console'],
+    console:splitConsole?['work-status','session','desk','console','tasks','split']:['work-status','session','desk','console'],
     history:['history'],settings:['settings','system'],
   };
   for (const id of ['launch-board','work-status','top-panel','swarm-config','native-sessions','compose','system','agents','session','recent','agent-inspector','desk','console','tasks','split','history','settings']) {
     $(id).hidden = !shown[next].includes(id);
   }
-  $('top-panel').hidden = next !== 'overview' || !(active() || status?.local_scheduler);
+  syncWorkAreas();
   $('desk').classList.toggle('single',next!=='console' || !splitConsole);
   $('console-tasks').setAttribute('aria-pressed',String(splitConsole));
   if (next==='history') action(()=>loadHistory())();
-  if (next==='console') showConsole();
+  if (next==='console' || next==='tasks') showConsole();
   if (next==='overview') { action(()=>loadModelCatalog())(); action(()=>loadWorkerCatalog())(); }
   if (next==='tasks' || next==='console' && splitConsole) action(loadTasks)();
-  if (next==='overview' && connected) {
-    renderOverviewStatus(status,overviewActions);
-    renderRecentEvents(recentStreamRows());
-    loadNativeSessions().catch(error=>notice(error.message));
-  }
+  if (connected && showsSession()) renderOverviewStatus(status,overviewActions);
+  if (next==='overview' && connected) loadNativeSessions().catch(error=>notice(error.message));
   if (next==='agents' && load) action(()=>refreshAgents(status))();
 }
 for (const button of primaryNav) button.onclick = () => route(button.dataset.page);
@@ -322,12 +408,12 @@ async function refresh() {
     ].filter(Boolean).join(' · ')).join(' | ') : 'Ліміти підписки: недоступно';
     connected = true;
     if (!setup) await loadSetup();
-    if (page === 'overview') renderOverviewStatus(status,overviewActions);
+    if (showsSession()) renderOverviewStatus(status,overviewActions);
     renderRunStatus();
     components();
     controls();
+    if (showsSession()) renderRecentEvents(recentStreamRows());
     if (page === 'overview') {
-      renderRecentEvents(recentStreamRows());
       if (Date.now()-lastNativeRefresh >= 4000) {
         lastNativeRefresh = Date.now();
         loadNativeSessions().catch(error=>notice(error.message));
@@ -565,6 +651,7 @@ function renderWorkerCatalog() {
     coordinator.append(new Option(openrouterModel+' · маршрут не підтверджено',openrouterModel));
   }
   coordinator.value = openrouterModel;
+  updateModelPicker(coordinator);
   const showStatus = () => {
     const compatible = rows.some(row=>row.id===openrouterModel && row.tools===true);
     const text = !openrouterModel?'Оберіть безкоштовну модель з інструментами':
@@ -588,7 +675,6 @@ function renderWorkerCatalog() {
     label.append(element('strong',workerNames[index] || 'Воркер '+(index+1)));
     const field = element('div');
     const select = element('select');
-    select.size = 3;
     const model = workerModels[index] || '';
     select.setAttribute('aria-label', 'Модель воркера '+(index+1));
     select.append(new Option('Модель автоматично', ''));
@@ -637,7 +723,8 @@ function renderWorkerCatalog() {
       row.append(input);
       advanced.append(row);
     }
-    const fallbackLabel = element('label','Резервна модель');
+    const fallbackLabel = element('div',null,'model-control');
+    fallbackLabel.append(element('span','Резервна модель'));
     fallbackLabel.append(fallback);
     advanced.append(fallbackLabel);
     const remove = element('button',null,'remove-worker');
@@ -654,8 +741,10 @@ function renderWorkerCatalog() {
       const next = $('worker-model-slots').children[Math.min(index,workerCount-1)];
       (next.querySelector('.remove-worker:not(:disabled)') || $('add-worker')).focus();
     };
-    const modelLabel = element('label','Основна модель');
-    modelLabel.append(select, details);
+    const modelLabel = element('div',null,'model-control');
+    modelLabel.append(element('span','Основна модель'),select, details);
+    updateModelPicker(select,'Основна модель воркера '+(index+1));
+    updateModelPicker(fallback,'Резерв воркера '+(index+1));
     field.className = 'worker-controls';
     field.append(modelLabel,advanced);
     label.append(field,remove);
@@ -681,7 +770,7 @@ $('add-worker').onclick = () => {
   workerCount++;
   workerSelectionDirty = true;
   renderWorkerCatalog();
-  $('worker-model-slots').lastElementChild.querySelector('select').focus();
+  $('worker-model-slots').lastElementChild.querySelector('.model-picker button')?.focus();
 };
 $('catalog-reload').onclick=action(()=>loadWorkerCatalog(true));
 $('access-mode').onchange = () => { $('access-paths-label').hidden = $('access-mode').value!=='custom'; };
@@ -691,8 +780,12 @@ function readProfiles() {
   catch { return []; }
 }
 function renderProfiles() {
-  $('swarm-profile').replaceChildren(new Option('Оберіть профіль',''),
-    ...readProfiles().map((profile,index)=>new Option(profile.name,String(index))));
+  const profile = $('swarm-profile');
+  const previous = profile.value;
+  profile.replaceChildren(new Option('Своя конфігурація',''),
+    ...readProfiles().map((row,index)=>new Option(row.name,String(index))));
+  profile.value = [...profile.options].some(option=>option.value===previous) ? previous : '';
+  renderChoiceBar(profile,$('profile-choices'));
 }
 $('save-profile').onclick = action(() => {
   const name = $('profile-name').value.trim();
@@ -704,11 +797,14 @@ $('save-profile').onclick = action(() => {
     models:activeSlots(workerModels), fallbacks:activeSlots(workerFallbacks),
     names:activeSlots(workerNames), roles:activeSlots(workerRoles),
     codex:modelValue('codex'), claude:modelValue('claude'),
+    codexEffort:$('codex-effort').value, claudeEffort:$('claude-effort').value, claudeAuth:$('claude-auth').value,
   });
   storage.set(profileKey(),JSON.stringify(profiles));
   $('profile-name').value = '';
   renderProfiles();
   $('swarm-profile').value = String(profiles.length-1);
+  renderChoiceBar($('swarm-profile'),$('profile-choices'));
+  notice('Профіль збережено.');
 });
 $('swarm-profile').onchange = () => {
   if ($('swarm-profile').value==='') return;
@@ -722,12 +818,17 @@ $('swarm-profile').onchange = () => {
   workerFallbacks = [...profile.fallbacks];
   workerNames = [...profile.names];
   workerRoles = [...profile.roles];
+  if (profile.claudeAuth) $('claude-auth').value = profile.claudeAuth;
+  if (profile.codexEffort != null) $('codex-effort').value = profile.codexEffort;
+  if (profile.claudeEffort != null) $('claude-effort').value = profile.claudeEffort;
   storage.set(modelKey('codex'),profile.codex);
   storage.set(modelKey(modelScope('claude')),profile.claude);
   workerSelectionDirty = true;
   showCoordinatorSettings();
   renderModelFields();
   renderWorkerCatalog();
+  controls();
+  notice('Профіль завантажено.');
 };
 function saveConfiguration(button, update) {
   return async () => {
@@ -799,7 +900,7 @@ setInterval(() => {
 },4000);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) return;
-  if (page === 'console') showConsole();
+  if (page === 'console' || page === 'tasks') showConsole();
   scheduleRefresh();
 });
 refresh();

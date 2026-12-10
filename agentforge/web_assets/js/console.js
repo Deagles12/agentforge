@@ -44,7 +44,7 @@ function matches(row) {
     (!session || row.run_id?.toLowerCase().includes(session)) &&
     (!search || text(row).toLowerCase().includes(search));
 }
-const emptyLabel = 'Подій за цим фільтром ще немає.';
+const hasEventFilter = () => ['source','event-task','event-session','event-search','event-model','event-attempt'].some(id => $(id).value.trim());
 const consoleVisible = () => !$('console').hidden && !document.hidden;
 function append(row, target) {
   if (!matches(row)) return;
@@ -54,7 +54,11 @@ function append(row, target) {
   target.append(item);
 }
 function finishRender() {
-  if (!list.children.length) list.append(element('li', emptyLabel));
+  if (!list.children.length) {
+    const message = hasEventFilter() ? 'Подій за цими фільтрами немає.'
+      : 'Подій ще немає. Тут з’являться дії агентів, помилки та повторні спроби.';
+    list.append(element('li', message, 'execution-empty'));
+  }
   if ($('follow').checked) list.scrollTop = list.scrollHeight;
 }
 function render() {
@@ -77,7 +81,7 @@ function flush() {
   }
   if (needsRender) { render(); return; }
   if (!removals.length && !additions.length) return;
-  if (list.firstElementChild?.textContent === emptyLabel) list.firstElementChild.remove();
+  if (list.firstElementChild?.className === 'execution-empty') list.firstElementChild.remove();
   for (const row of removals) {
     nodes.get(row.id)?.remove();
     nodes.delete(row.id);

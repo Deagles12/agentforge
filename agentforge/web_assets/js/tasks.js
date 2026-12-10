@@ -92,7 +92,13 @@ export async function loadTasks() {
     buttons.delete(id);
   }
   list.querySelector('p')?.remove();
-  if (!page.length) list.append(element('p','Немає завдань за цим фільтром.'));
+  if (!page.length) {
+    const filtered = ['q','state','session','model','attempt'].some(key => query.has(key));
+    const message = filtered ? 'Нічого не знайдено. Зміни пошук або фільтри.'
+      : offset ? 'На цій сторінці немає завдань. Повернися на попередню.'
+      : 'Завдань ще немає. Запусти завдання з робочого столу.';
+    list.append(element('p',message,'execution-empty'));
+  }
   for (let index = 0; index < page.length; index++) {
     const task = page[index];
     let button = buttons.get(task.id);

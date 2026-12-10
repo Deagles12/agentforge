@@ -229,7 +229,7 @@ function session(run,workers) {
   const running = workers.filter(worker=>active(worker.status)).length;
   const retrying = stages?.retry_wait ?? workers.filter(worker=>worker.status === 'retry_wait').length;
   const exhausted = Math.max(stages?.recovery_exhausted || 0,workers.filter(worker=>worker.status === 'recovery_exhausted').length);
-  const signature = JSON.stringify([run.id,run.prompt,run.started_at,run.state,running,retrying,exhausted,stages]);
+  const signature = JSON.stringify([run.id,run.prompt,run.started_at,run.state,run.coordinator,run.model,run.error,running,retrying,exhausted,stages]);
   if (signature === sessionSignature) return;
   sessionSignature = signature;
   const evidence = [
@@ -248,12 +248,15 @@ function session(run,workers) {
   const depleted = element('span','Вичерпано спроби: '+exhausted);
   depleted.dataset.tone = exhausted ? 'exhausted' : 'unknown';
   recovery.append(waiting,depleted);
+  const reason = run.error ? element('p',run.error,'session-error') : null;
+  if (reason) reason.dataset.tone = 'bad';
   $('session-summary').replaceChildren(prompt,details([
+    ['Координатор',[coordinatorName(run.coordinator),run.model].filter(Boolean).join(' · ')],
     ['Поточний етап',last],['Початок',date(run.started_at)],
     ['Воркери в роботі',num(running)],
     ['Завершені задачі',num(stages?.completed)+' / '+num(stages?.tasks)],
     ['Тести',stages?stages.tests_passed+' пройшло · '+stages.tests_failed+' збоїв':'—'],
-  ]),recovery);
+  ]),recovery,...(reason?[reason]:[]));
 
 }
 export function renderOverviewStatus(value,{openAgent,openSession}) {
