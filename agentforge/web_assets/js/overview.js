@@ -142,34 +142,21 @@ function createTopology() {
   const leadModel = element('small');
   const leadState = element('span');
   lead.append(leadKind,leadName,leadState,leadModel);
-  const mcp = element('div',null,'topology-node mcp-node');
-  const mcpState = element('small');
-  mcp.append(element('strong','AgentForge MCP'),mcpState);
-  const trunk = element('div',null,'topology-trunk');
-  const junction = element('div',null,'topology-junction');
-  [trunk,junction].forEach(node=>node.setAttribute('aria-hidden','true'));
   const workers = element('div',null,'topology-workers');
   workers.setAttribute('role','list');
   workers.setAttribute('aria-label','Воркери');
-  const validation = element('div',null,'topology-node validation');
-  const tests = element('small');
-  const reviewing = element('small');
-  validation.append(element('strong','Перевірка результатів'),tests,reviewing);
-  root.append(lead,mcp,trunk,junction,workers,validation);
+  const empty = element('p','Ще немає виконань воркерів.','worker-empty');
+  root.append(lead,workers,empty);
   $('swarm').replaceChildren(root);
-  return {root,lead,leadName,leadModel,leadState,mcp,mcpState,trunk,junction,workers,validation,tests,reviewing,nodes:new Map()};
+  return {root,lead,leadName,leadModel,leadState,workers,empty,nodes:new Map()};
 }
 const put = (node,value) => { if (node.textContent !== value) node.textContent = value; };
-function workerBranch(worker,key) {
+function workerBranch(key) {
   const branch = element('div',null,'topology-branch');
   branch.setAttribute('role','listitem');
-  const node = element(worker ? 'button' : 'div',null,'topology-node');
-  if (worker) {
-    node.type = 'button';
-    node.dataset.nodeKey = key;
-  } else {
-    node.dataset.slot = 'idle';
-  }
+  const node = element('button',null,'topology-node');
+  node.type = 'button';
+  node.dataset.nodeKey = key;
   const title = element('strong');
   const state = element('span',null,'topology-worker-state');
   const task = element('small');
@@ -183,10 +170,8 @@ function workerBranch(worker,key) {
   return {branch,node,title,state,task,detail,time,tokens,metrics};
 }
 let topology;
-function diagram(workers,run,openAgent,openSession) {
+function renderWorkers(workers,run,openAgent,openSession) {
   const graph = topology ||= createTopology();
-  const maximum = Math.max(workers.length,snapshot?.max_workers || health?.max_workers || 0);
-  const stages = snapshot?.stages;
   const coordinator = run.id ? run.coordinator : $('default-coordinator').value;
   const tone = run.state === 'running' ? 'good' : run.state === 'failed' ? 'bad'
     : ['starting','stopping'].includes(run.state) ? 'warn' : 'unknown';
@@ -197,35 +182,29 @@ function diagram(workers,run,openAgent,openSession) {
   put(graph.leadState,run.id ? stateLabel(run.state) : 'Немає вебсесії');
   put(graph.leadModel,run.model || '');
   graph.leadModel.hidden = !run.model;
-  graph.mcp.dataset.tone = run.mcp_state === 'connected'?'good':run.mcp_state === 'error'?'bad':'unknown';
-  put(graph.mcpState,{connected:'Підключено',error:'Помилка підключення',pending:'Підключення'}[run.mcp_state] || 'Немає даних');
-  graph.trunk.dataset.flow = workers.some(worker=>active(worker.status)) ? 'active' : 'idle';
-  [graph.trunk,graph.junction,graph.workers].forEach(node=>{node.hidden = maximum === 0;});
+  graph.lead.hidden = !run.id;
+  graph.workers.hidden = !workers.length;
+  graph.empty.hidden = !!workers.length;
   const keys = new Set();
-  for (let index = 0; index < maximum; index++) {
+  for (let index = 0; index < workers.length; index++) {
     const worker = workers[index];
-    const key = worker ? 'worker:'+worker.id : 'slot:'+index;
+    const key = 'worker:'+worker.id;
     keys.add(key);
-    if (!graph.nodes.has(key)) graph.nodes.set(key,workerBranch(worker,key));
+    if (!graph.nodes.has(key)) graph.nodes.set(key,workerBranch(key));
     const row = graph.nodes.get(key);
     const {node,state,branch} = row;
-    put(row.title,modelName(worker?.model) || (worker ? 'Воркер '+worker.id : 'Слот '+(index+1)));
-    row.metrics.hidden = !worker;
-    if (worker) {
-      node.dataset.tone = lifecycle(worker).tone;
-      node.onclick = () => openAgent(worker.id);
-      branch.dataset.flow = worker.status === 'testing' ? 'returning' : active(worker.status) ? 'active' : 'idle';
-      paintState(state,worker);
-      put(row.task,worker.title || '');
-      // Keep elapsed time out of the descriptive fragment: it's updated in tickOverview.
-      const detail = [attemptText(worker),worker.error_category,worker.fallback_reason].filter(Boolean).join(' · ');
-      put(row.detail,detail);
-      node.title = worker.error || worker.last_action || worker.title || row.title.textContent;
-      put(row.time,worker.ended_at != null || active(worker.status) ? duration(worker.started_at,worker.ended_at) : '—');
-      if (worker.started_at != null && worker.ended_at == null && active(worker.status)) row.time.dataset.since = worker.started_at;
-      else delete row.time.dataset.since;
-      put(row.tokens,tokenText(worker)==='—' ? 'Токени: —' : tokenText(worker)+' токенів');
-    } else put(state,'Вільний');
+    put(row.title,modelName(worker.model) || 'Воркер '+worker.id);
+    node.dataset.tone = lifecycle(worker).tone;
+    node.onclick = () => openAgent(worker.id);
+    paintState(state,worker);
+    put(row.task,worker.title || '');
+    const detail = [attemptText(worker),worker.error_category,worker.fallback_reason].filter(Boolean).join(' · ');
+    put(row.detail,detail);
+    node.title = worker.error || worker.last_action || worker.title || row.title.textContent;
+    put(row.time,worker.ended_at != null || active(worker.status) ? duration(worker.started_at,worker.ended_at) : '—');
+    if (worker.started_at != null && worker.ended_at == null && active(worker.status)) row.time.dataset.since = worker.started_at;
+    else delete row.time.dataset.since;
+    put(row.tokens,tokenText(worker)==='—' ? 'Токени: —' : tokenText(worker)+' токенів');
     row.task.hidden = !row.task.textContent;
     row.detail.hidden = !row.detail.textContent;
     const current = graph.workers.children[index] || null;
@@ -236,11 +215,6 @@ function diagram(workers,run,openAgent,openSession) {
     node.branch.remove();
     graph.nodes.delete(key);
   }
-  const testing = workers.some(worker=>worker.status === 'testing');
-  graph.validation.hidden = !(stages?.tasks || testing);
-  graph.validation.dataset.tone = stages?.tests_failed ? 'bad' : testing ? 'warn' : stages?.tests_passed ? 'good' : 'unknown';
-  put(graph.tests,'Тести: '+(stages?.tests_passed || 0)+' пройшло · '+(stages?.tests_failed || 0)+' збоїв');
-  put(graph.reviewing,'Рев’ю: '+(stages?.accepted || 0)+' / '+(stages?.reviewed || 0)+' прийнято · '+(stages?.integrated || 0)+' інтегровано');
 }
 let sessionSignature;
 function session(run,workers) {
@@ -248,7 +222,6 @@ function session(run,workers) {
   if (!run.id) {
     if (sessionSignature !== 'idle') {
       fallback('session-summary','Запусти задачу, щоб побачити етапи вебсесії.');
-      $('session-timeline').replaceChildren();
       sessionSignature = 'idle';
     }
     return;
@@ -276,23 +249,20 @@ function session(run,workers) {
   depleted.dataset.tone = exhausted ? 'exhausted' : 'unknown';
   recovery.append(waiting,depleted);
   $('session-summary').replaceChildren(prompt,details([
-    ['Початок',date(run.started_at)],['Стан',stateLabel(run.state)],['Підтверджений етап',last],
+    ['Поточний етап',last],['Початок',date(run.started_at)],
     ['Воркери в роботі',num(running)],
     ['Завершені задачі',num(stages?.completed)+' / '+num(stages?.tasks)],
     ['Тести',stages?stages.tests_passed+' пройшло · '+stages.tests_failed+' збоїв':'—'],
   ]),recovery);
-  $('session-timeline').replaceChildren(...evidence.map(([label,seen]) => {
-    const item = element('li',label);
-    item.dataset.observed = String(Boolean(seen));
-    return item;
-  }));
+
 }
 export function renderOverviewStatus(value,{openAgent,openSession}) {
   snapshot = value;
   observedAt = Date.now()/1000;
   const run = value.run;
   display('run-state',stateLabel(run.state));
-  diagram(topologyWorkers(value),run,openAgent,openSession);
+  $('run-state').dataset.tone = run.state === 'failed' ? 'bad' : active(run.state) || run.state === 'completed' ? 'good' : 'unknown';
+  renderWorkers(topologyWorkers(value),run,openAgent,openSession);
   session(run,runWorkers(value));
   renderHealth();
   tickOverview();

@@ -138,11 +138,12 @@ function controls() {
     $(id).disabled = pending || active();
   }
   $('start').disabled = pending || active() || coordinator==='openrouter';
-  $('start').title = coordinator==='openrouter' ? 'OpenRouter: скористайся кнопкою запуску чату в панелі стану' : '';
+  $('start').title = coordinator==='openrouter' ? 'OpenRouter: скористайся кнопкою запуску чату в блоці «Черга»' : '';
   $('tp-launch').hidden = coordinator!=='openrouter';
   $('launch-chat').disabled = pending || !connected || !setup?.chat_launch;
   $('launch-chat').title = setup?.chat_launch ? '' : 'Автозапуск доступний на Windows. Скопіюй команду.';
   renderTopPanel();
+  $('stop').hidden = !(active() || status?.local_scheduler);
   $('stop').disabled = pending || !connected || !(active() || status?.local_scheduler) || status.run.state === 'stopping';
   $('pause').disabled = pending || !connected || !(active() || status?.local_scheduler);
   $('pause').textContent = status?.queue === 'paused' ? 'Відновити чергу' : 'Пауза черги';
@@ -151,7 +152,8 @@ function renderTopPanel() {
   const coordinator = $('default-coordinator').value;
   const model = coordinator==='openrouter' ? openrouterModel : modelValue(coordinator);
   const text = (id,value) => { if ($(id).textContent!==value) $(id).textContent = value; };
-  text('tp-coordinator',coordinatorName(coordinator)+(model?' · '+model:''));
+  text('tp-coordinator',model || 'Стандартна модель');
+  $('tp-queue').dataset.tone = status?.queue === 'paused' ? 'warn' : status?.queue ? 'good' : 'unknown';
   text('tp-queue',status?.queue==='paused'?'на паузі':status?.queue ? 'працює' : '—');
 }
 function renderRunStatus() {
@@ -197,11 +199,11 @@ function route(next, load = true) {
     else button.removeAttribute('aria-current');
   }
   const shown = {
-    overview:['top-panel','swarm-config','compose','native-sessions','system','agents','session','recent'],
+    overview:['launch-board','work-status','top-panel','swarm-config','compose','native-sessions','system','agents','session','recent'],
     agents:['agents','agent-inspector'],tasks:['desk','tasks'],console:splitConsole?['desk','console','tasks','split']:['desk','console'],
     history:['history'],settings:['settings'],
   };
-  for (const id of ['top-panel','swarm-config','native-sessions','compose','system','agents','session','recent','agent-inspector','desk','console','tasks','split','history','settings']) {
+  for (const id of ['launch-board','work-status','top-panel','swarm-config','native-sessions','compose','system','agents','session','recent','agent-inspector','desk','console','tasks','split','history','settings']) {
     $(id).hidden = !shown[next].includes(id);
   }
   $('desk').classList.toggle('single',next!=='console' || !splitConsole);

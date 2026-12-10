@@ -31,30 +31,24 @@
   <button data-page="settings"><span data-icon="settings" aria-hidden="true"></span><span>Налаштування</span></button>
 </nav>
 <main id="main" tabindex="-1" data-view="overview">
-  <div id="overview-heading" class="view-heading"><h1>Огляд</h1><p>Запусти задачу й стеж за роботою рою в реальному часі.</p></div>
+  <div id="overview-heading" class="view-heading"><h1>Робочий стіл</h1></div>
   <div class="view-heading secondary-heading" data-heading="agents"><h1>Агенти</h1><p>Стан воркерів, спроби виконання та результати.</p></div>
   <div class="view-heading secondary-heading" data-heading="tasks"><h1>Завдання</h1><p>Пошук, черга та деталі виконання.</p></div>
   <div class="view-heading secondary-heading" data-heading="console"><h1>Консоль</h1><p>Події координатора, воркерів і перевірок у реальному часі.</p></div>
-  <section id="top-panel" class="panel" aria-label="Стан рою">
-    <div class="heading"><h2>Черга</h2><span id="tp-queue" class="status-pill">—</span></div>
-    <div class="row top-line">
-      <label>Режим <select id="native-mode" aria-label="Режим"><option value="auto">Auto</option><option value="swarm">Swarm</option><option value="direct">Direct</option></select></label>
-      <button id="pause" disabled>Пауза черги</button>
-    </div>
-    <div id="tp-launch" class="row launch" hidden>
-      <button id="launch-chat" class="primary" type="button">Запустити чат OpenRouter</button>
-      <code id="launch-command">python -m agentforge.cli openrouter-chat</code>
-      <button id="copy-command" type="button">Копіювати команду</button>
-    </div>
-  </section>
-  <section id="swarm-config" class="panel" aria-label="Конфігурація рою">
-   <details id="swarm-details">
-    <summary><span class="config-label"><span data-icon="settings"></span><strong>Конфігурація рою</strong></span><span id="tp-coordinator">—</span></summary>
-    <div class="heading swarm-heading"><div class="row">
-      <button id="save-settings" class="apply-swarm" type="button"><span data-icon="check"></span>Застосувати</button>
-    </div></div>
-    <div class="swarm-coordinator">
-    <label>Провайдер координатора <select id="default-coordinator" aria-label="Провайдер координатора"><option value="codex">Codex</option><option value="claude">Claude Code</option><option value="openrouter">OpenRouter</option></select></label>
+  <p id="notice" role="status" hidden></p>
+  <section id="launch-board" class="panel" aria-labelledby="launch-title">
+    <h2 id="launch-title">Нове завдання</h2>
+    <div id="swarm-config" aria-label="Конфігурація рою">
+      <div class="launch-setup">
+        <label class="quick-provider" for="default-coordinator">Координатор
+          <select id="default-coordinator" aria-label="Провайдер координатора"><option value="codex">Codex</option><option value="claude">Claude Code</option><option value="openrouter">OpenRouter</option></select>
+        </label>
+        <span id="tp-coordinator" class="quick-model">—</span>
+        <button id="save-settings" class="apply-swarm" type="button"><span data-icon="check"></span>Застосувати</button>
+      </div>
+      <details id="swarm-details">
+        <summary><span class="config-label"><span data-icon="agents"></span><strong>Воркери</strong><small id="worker-count"></small></span><span class="advanced-label">Моделі й профілі</span></summary>
+        <div class="swarm-coordinator">
     <fieldset id="codex-settings" class="coordinator-settings">
       <legend>Codex</legend>
       <label>Модель <select id="codex-model"></select></label>
@@ -79,38 +73,51 @@
       <small>Безкоштовні моделі з інструментами. Чат запускається кнопкою в панелі стану.</small>
     </fieldset>
     </div>
-    <div class="heading worker-toolbar"><h2>Воркери <small id="worker-count"></small></h2><div class="row">
+    <div class="heading worker-toolbar"><h3>Слоти воркерів</h3><div class="row">
       <button id="add-worker" type="button"><span data-icon="plus"></span>Додати</button>
       <button id="catalog-reload" type="button" aria-label="Оновити каталог" title="Оновити каталог"><span data-icon="reload"></span></button>
     </div></div>
     <div id="worker-model-slots"></div>
     <small id="catalog-status" role="status"></small>
-    <label id="anthropic-consent" hidden><input id="anthropic-approved" type="checkbox"> <span id="anthropic-consent-text"></span></label>
-    <p id="swarm-feedback" role="status" hidden></p>
     <div class="row">
       <select id="swarm-profile" aria-label="Збережений профіль"><option value="">Профіль: оберіть</option></select>
       <input id="profile-name" maxlength="60" aria-label="Назва нового профілю" placeholder="Назва профілю">
       <button id="save-profile" type="button">Запам’ятати профіль</button>
     </div>
-   </details>
-  </section>
-  <p id="notice" role="status" hidden></p>
-  <form id="compose" class="panel compose-body">
-    <label class="compose-label" for="prompt">Нове завдання</label>
+      </details>
+      <p id="swarm-feedback" role="status" hidden></p>
+    </div>
+    <form id="compose" class="compose-body" aria-labelledby="launch-title">
     <textarea id="prompt" rows="3" maxlength="24000" aria-label="Опиши завдання" aria-describedby="run-feedback" placeholder="Напиши, що потрібно зробити…"></textarea>
+    <label id="anthropic-consent" hidden><input id="anthropic-approved" type="checkbox"> <span id="anthropic-consent-text"></span></label>
     <div class="row compose-actions"><small class="composer-shortcut"><kbd>Ctrl</kbd> + <kbd>Enter</kbd></small><button id="stop" type="button" disabled>Зупинити</button><button id="start" class="primary" type="submit" aria-keyshortcuts="Control+Enter"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m10 8 6 4-6 4z"/></svg>Виконати</button></div>
     <p id="run-feedback" role="status" aria-live="polite" hidden></p>
     <div id="live-reply" hidden><h2>Відповідь координатора</h2><pre id="run-reply"></pre></div>
-  </form>
+    </form>
+  </section>
+  <section id="work-status" class="panel" aria-label="Стан виконання">
+  <section id="session">
+    <div class="heading"><h2>Поточна сесія</h2><span id="run-state" role="status">Очікування</span></div>
+    <div id="session-summary"></div>
+  </section>
+  <section id="top-panel" aria-label="Черга">
+    <div class="heading"><h3>Черга</h3><span id="tp-queue" class="status-pill">—</span></div>
+    <div class="row top-line">
+      <label>Режим <select id="native-mode" aria-label="Режим"><option value="auto">Auto</option><option value="swarm">Swarm</option><option value="direct">Direct</option></select></label>
+      <button id="pause" disabled>Пауза черги</button>
+    </div>
+    <div id="tp-launch" class="row launch" hidden>
+      <button id="launch-chat" class="primary" type="button">Запустити чат OpenRouter</button>
+      <code id="launch-command">python -m agentforge.cli openrouter-chat</code>
+      <button id="copy-command" type="button">Копіювати команду</button>
+    </div>
+  </section>
+  </section>
   <section id="agents" class="panel">
-    <div class="heading"><h2>Робота рою</h2><span id="run-state" role="status">Очікування</span></div>
+    <div class="heading"><h2>Виконавці</h2></div>
     <div id="swarm"></div>
   </section>
   <section id="native-sessions" class="panel" hidden><div class="heading"><h2>Підключені чат-сесії</h2></div><div id="native-session-list"></div></section>
-  <section id="session" class="panel">
-    <div class="heading"><h2>Хід виконання</h2></div>
-    <div id="session-summary"></div><ol id="session-timeline" aria-label="Етапи сесії"></ol>
-  </section>
   <section id="agent-inspector" aria-label="Інспектор агентів" hidden>
     <aside class="panel agent-catalog"><h2>Виконання агентів</h2><div class="row controls"><select id="agent-state" aria-label="Стан агентів"><option value="">Усі стани</option><option value="running">Працюють</option><option value="failed">Помилки</option><option value="retrying">Очікують повтор</option><option value="accepted">Прийняті</option><option value="exhausted">Спроби вичерпано</option></select><input id="agent-model" aria-label="Модель агента" placeholder="Модель"></div><div id="agent-list" aria-label="Список агентів"></div><div class="row"><button id="agent-prev" type="button" hidden>Новіші</button><button id="agent-more" type="button" hidden>Старіші</button></div></aside>
     <section class="panel agent-detail"><div class="heading"><h2 id="agent-title">Вибери агента</h2><button id="agent-open-worktree" type="button" hidden>Відкрити worktree</button></div><div id="agent-fields"></div></section>

@@ -35,7 +35,9 @@ class DashboardLayoutTests(unittest.TestCase):
 
     def test_swarm_configuration_has_single_coordinator_summary(self):
         self.assertFalse(self.layout.duplicates)
-        self.assertIn("swarm-details", self.layout.ids["tp-coordinator"][1])
+        self.assertIn("launch-board", self.layout.ids["default-coordinator"][1])
+        self.assertNotIn("swarm-details", self.layout.ids["default-coordinator"][1])
+        self.assertIn("swarm-details", self.layout.ids["worker-count"][1])
         self.assertNotIn("tp-slots", self.layout.ids)
 
     def test_operational_controls_stay_outside_diagnostic_disclosure(self):
@@ -50,3 +52,9 @@ class DashboardLayoutTests(unittest.TestCase):
         app = (ASSETS / "js" / "app.js").read_text(encoding="utf8")
         for request in ("loadOverview(", "api('usage", "api('coordinator-usage"):
             self.assertNotIn(request, app)
+
+    def test_first_screen_puts_setup_and_execution_in_two_work_areas(self):
+        for control in ("compose", "swarm-config", "save-settings"):
+            self.assertIn("launch-board", self.layout.ids[control][1])
+        for control in ("top-panel", "run-state", "session"):
+            self.assertIn("work-status", self.layout.ids[control][1])
