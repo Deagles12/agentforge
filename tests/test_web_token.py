@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import unittest
@@ -111,6 +112,26 @@ class LaunchTests(MonitoringBase):
         self.assertFalse(kwargs.get('shell'))
         self.assertEqual(kwargs['creationflags'], subprocess.CREATE_NEW_CONSOLE)
         self.assertEqual(self.launch()[0], 400)  # the first console is still open
+
+    def test_launch_uses_selected_model_without_saving_it_as_default(self):
+        self.consent()
+        settings = self.dashboard.agent.settings
+        settings.openrouter_model = ''
+        settings.save(self.root / '.agentforge' / 'settings.json')
+        model = 'openrouter/google/example:free'
+        status, body, popen = self.launch({'model':model})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(popen.call_args.args[0][-1], model)
+        self.assertEqual(settings.openrouter_model, '')
+        self.assertEqual(json.loads((self.root / '.agentforge' / 'settings.json').read_text())['openrouter_model'], '')
+
+    def test_invalid_model_cannot_start_or_fall_back_to_the_saved_model(self):
+        self.consent()
+        for model in ['', 'openrouter/google/example', 'openrouter/x/y:free --port 1', ['openrouter/x/y:free']]:
+            with self.subTest(model=model):
+                status, _, popen = self.launch({'model':model})
+                self.assertEqual(status, 400)
+                popen.assert_not_called()
 
     def test_refuses_without_consent_unknown_project_or_key(self):
         self.consent(False)

@@ -265,6 +265,7 @@ class Store:
     def tasks(self, limit=50, offset=0, run_id=None, query='', state='', oldest=False, *, model=None, executions=False, id_query=''):
         filters = {
             'running': "status IN ('starting','running')",
+            'integrated': 'integrated_at IS NOT NULL',
             'reviewing': "status='completed' AND reviewed=0",
             'accepted': 'reviewed=1 AND accepted=1',
             'failed': "status IN ('failed','validation_failed','blocked','recovery_exhausted')",

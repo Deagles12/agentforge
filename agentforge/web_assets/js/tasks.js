@@ -1,13 +1,12 @@
-import {$, action, api, cost, date, details, element, num} from './api.js';
+import {$, action, api, date, details, element} from './api.js';
 import {setIconText, statusIcon} from './icons.js';
-import {filterEvents} from './console.js';
 
 const labels = {
   idle:'Очікування', starting:'Запуск', running:'Працює', stopping:'Зупинка',
   queued:'У черзі', testing:'Валідація', completed:'Роботу завершено',
   failed:'Помилка', validation_failed:'Тести не пройшли', cancelled:'Скасовано',
   blocked:'Заблоковано', interrupted:'Перервано',
-  retry_wait:'Очікує повтор', recovery_exhausted:'Recovery exhausted / Coordinator fallback',
+  retry_wait:'Очікує повтор', recovery_exhausted:'Спроби вичерпано', passed:'Пройдено', not_requested:'Без тестів', timed_out:'Час вичерпано',
 };
 export function stateLabel(state) { return labels[state] || state || '—'; }
 const retryLeft = until => Math.max(0,Math.ceil(until-Date.now()/1000));
@@ -24,7 +23,7 @@ export function lifecycle(task) {
   }
   const tone = ['failed','validation_failed','blocked'].includes(status) ? 'bad'
     : status === 'completed' ? (task.reviewed ? (task.accepted ? 'good' : 'bad') : 'unknown')
-    : status === 'running' ? 'good' : ['starting','testing'].includes(status) ? 'warn' : 'unknown';
+    : status === 'running' ? 'good' : status === 'testing' ? 'info' : status === 'starting' ? 'warn' : 'unknown';
   return {label:stateLabel(status),tone};
 }
 // Paints a state node; retry_wait gets a live countdown refreshed by tickCountdowns().
@@ -71,7 +70,7 @@ export function taskLabel(task) {
 let offset = 0;
 let selection = null;
 let version = 0;
-let inspectorVersion = 0;
+
 const pageSize = 30;
 const buttons = new Map();
 
@@ -92,13 +91,15 @@ export async function loadTasks() {
     button.remove();
     buttons.delete(id);
   }
-  list.querySelector('p')?.remove();
+  if (page.length) list.querySelector('p')?.remove();
   if (!page.length) {
     const filtered = ['q','state','session','model','attempt'].some(key => query.has(key));
     const message = filtered ? 'Нічого не знайдено. Зміни пошук або фільтри.'
       : offset ? 'На цій сторінці немає завдань. Повернися на попередню.'
       : 'Завдань ще немає. Запусти завдання з робочого столу.';
-    list.append(element('p',message,'execution-empty'));
+    const empty = list.querySelector('p');
+    if (!empty) list.append(element('p',message,'execution-empty'));
+    else if (empty.textContent!==message) empty.textContent=message;
   }
   for (let index = 0; index < page.length; index++) {
     const task = page[index];
@@ -106,18 +107,24 @@ export async function loadTasks() {
     if (!button) {
       button = element('button',null,'record');
       button.append(element('strong'),element('span'),element('small'));
-      button.onclick = action(() => inspect(task.id));
+      button.onclick = () => {
+        selection = task.id;
+        for (const [id,node] of buttons) if (node.getAttribute('aria-current') !== String(id===selection)) node.setAttribute('aria-current',String(id===selection));
+        document.dispatchEvent(new CustomEvent('inspect-task',{detail:task.id}));
+      };
       buttons.set(task.id,button);
     }
-    [task.title,null,[task.id,task.model || 'Модель ще не обрано',taskDetail(task)].filter(Boolean).join(' · ')]
+    [task.title,null,[task.model?.split('/').at(-1),attemptText(task),taskDuration(task),stateLabel(task.validation_status)].filter(Boolean).join(' · ')]
       .forEach((value,i) => { if (value != null && button.children[i].textContent !== value) button.children[i].textContent = value; });
+    button.title = [task.title,task.model].filter(Boolean).join(' · ');
     paintState(button.children[1],task);
-    button.setAttribute('aria-current', String(selection === task.id));
+    if (button.getAttribute('aria-current') !== String(selection === task.id)) button.setAttribute('aria-current', String(selection === task.id));
     if (list.children[index] !== button) list.insertBefore(button,list.children[index] || null);
   }
   $('prev').disabled = offset === 0;
   $('next').disabled = tasks.length <= pageSize;
-  $('task-page').textContent = page.length ? (offset + 1) + '–' + (offset + page.length) : '—';
+  const range = page.length ? (offset + 1) + '–' + (offset + page.length) : '0';
+  if ($('task-page').textContent !== range) $('task-page').textContent = range;
 }
 
 const fileList = files => {
@@ -190,55 +197,6 @@ export function lifecycleSections(task) {
   return nodes;
 }
 
-export async function inspect(id) {
-  const ticket = ++inspectorVersion;
-  const task = await api('task?id=' + encodeURIComponent(id));
-  if (ticket !== inspectorVersion) return;
-  selection = id;
-  const panel = $('inspector');
-  panel.hidden = false;
-  for (const [key, button] of buttons) button.setAttribute('aria-current',String(key===id));
-  const duration = taskDuration(task) || '—';
-  const actions = element('div',null,'row');
-  const logs = element('button','Події завдання');
-  logs.onclick = () => {
-    filterEvents(id);
-    const tab = $('execution-console');
-    tab.click();
-    tab.focus();
-  };
-  actions.append(logs);
-  if (task.worktree_available) {
-    const open = element('button','Відкрити worktree');
-    open.onclick = action(() => api('task/open',{id}));
-    actions.append(open);
-  }
-  const operation = taskActions(task, async next => { await loadTasks(); await inspect(next); });
-  if (operation) actions.append(operation);
-  const state = element('p',null,'task-state');
-  paintState(state,task);
-  const lines = (await api('logs?task='+encodeURIComponent(id)).catch(() => [])).filter(row => row.message.startsWith('Isolation'));
-  if (ticket !== inspectorVersion) return;
-  const isolation = lines.map((row, index) => {
-    let report = {};
-    try { report = JSON.parse(row.message.slice(row.message.indexOf('{'))); } catch {}
-    const number = task.attempts?.[task.attempts.length - lines.length + index]?.number;
-    return element('p',['Ізоляція' + (number ? ' · спроба ' + number : ''),report.mode,report.os_sandbox === false ? 'НЕ пісочниця ОС' : null,
-      report.enforced ? 'перевірено ' + report.enforced.length : null,report.not_enforced ? 'не гарантовано ' + report.not_enforced.length : null].filter(Boolean).join(' · '));
-  });
-  panel.replaceChildren(element('h2',task.title),state,element('p',task.prompt),details([
-    ['ID',task.id],['Сесія',task.run_id],['Повтор задачі',task.retry_of],['Модель',task.model],['Провайдер',task.model?.split('/')[0]],
-    ['Стан',taskLabel(task)],['Початок',date(task.started_at)],['Тривалість',duration],
-    ['Вхід / вихід',num(task.input_tokens)+' / '+num(task.output_tokens)],['Вартість',cost(task.cost_usd)],
-    ['Кешований вхід',num(task.cached_input_tokens)],['PID воркера',task.worker_pid],
-    ['Спроби',Array.isArray(task.attempts) ? task.attempts.length : task.attempts],['Тести',task.validation_status],['Рев’ю',task.reviewed ? taskLabel(task) : '—'],
-    ['Гілка',task.worktree ? 'agentforge/'+task.id : null],['Worktree',task.worktree],
-    ['Змінені файли',task.changes == null ? null : (task.changes.join(', ') || 'Немає змін')],
-    ['Кількість файлів',task.changed_count],
-    ['Остання дія',task.last_event?.[0]?.message],
-    ['Інтеграція',date(task.integrated_at)],['Залежності',(task.dependencies || []).join(', ') || '—'],['Помилка',task.error],
-  ]),...lifecycleSections(task),...isolation,actions);
-}
 for (const id of ['task-search','task-filter','task-sort','task-session','task-model','task-attempt']) $(id).addEventListener('input',action(async () => { offset=0; await loadTasks(); }));
 $('prev').onclick = action(async () => { offset=Math.max(0,offset-pageSize); await loadTasks(); });
 $('next').onclick = action(async () => { offset+=pageSize; await loadTasks(); });

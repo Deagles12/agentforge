@@ -1,24 +1,25 @@
 import {iconAction, setIconText} from './icons.js';
 import {loadHistory,historyRepeat} from './history.js';
 import {$, action, api, element, getProject, notice, num, setProject} from './api.js';
-import {connectEvents, recentStreamRows, showConsole} from './console.js';
+import {connectEvents, filterEvents, isDashboardEvent, recentStreamRows, showConsole} from './console.js';
 import {loadTasks, stateLabel, taskLabel} from './tasks.js';
 import {updateMcpHealth, renderOverviewStatus, setOverviewHealth, setOverviewStream, tickOverview} from './overview.js';
 import {refreshAgents, selectAgent} from './agents.js';
 
 let page = 'overview';
 let setup;
+let accessDirty = false;
 let status;
 let pending = false;
+let configurationSaving = false;
 let connected = false;
 let timer;
 let statusLoading = false;
-let splitConsole = false;
+
 let streamOnline = false;
 const activeStates = ['starting','running','stopping'];
 const active = () => activeStates.includes(status?.run?.state);
-const hasLiveWorkers = () => active() || Boolean(status?.local_scheduler && status?.active);
-const showsSession = () => ['overview','tasks','agents','console'].includes(page);
+const showsSession = () => ['overview','tasks'].includes(page);
 const coordinatorName = value => ({claude:'Claude Code',openrouter:'OpenRouter',codex:'Codex'})[value] || 'Codex';
 const storage = {
   get(key) { try { return localStorage.getItem(key); } catch { return null; } },
@@ -50,10 +51,8 @@ function updateModelPicker(select, label = 'Модель координатор�
   function listOptions() {
     const query = search.value.trim().toLocaleLowerCase();
     const options = [...select.options].filter(o=>!o.disabled && (!allOptions || o.value));
-    const selected = options.find(o=>o.value===select.value);
     const found = options.filter(o=>[o.text,o.value].some(s=>s.toLocaleLowerCase().includes(query)));
-    const shown = allOptions ? found : query ? found.slice(0,5) : options.length <= 3 ? options :
-      [...new Set([selected,options[0],options.find(o=>o.value==='__custom'),...options.slice(1,3)].filter(Boolean))].slice(0,3);
+    const shown = allOptions ? found : query ? found.slice(0,8) : options;
     return {shown,total:found.length,query};
   }
   function choose(option) {
@@ -79,7 +78,7 @@ function updateModelPicker(select, label = 'Модель координатор�
       const button = setIconText(element('button'),option.value === '__custom' ? 'pencil' : option.value ? 'model' : 'auto',option.text);
       button.type = 'button';
       button.disabled = select.disabled;
-      button.title = option.text;
+      button.title = option.title || [option.text, option.value].filter(Boolean).join(' · ');
       button.setAttribute('aria-pressed',String(select.value===option.value));
       button.onclick = () => choose(option);
       return button;
@@ -100,6 +99,40 @@ function updateModelPicker(select, label = 'Модель координатор�
   modelPickers.set(select,sync);
   sync();
 }
+const compactModelPickers = new WeakMap();
+function compactModelPicker(select,label) {
+  let refresh = compactModelPickers.get(select);
+  if (!refresh) {
+    const disclosure = element('details',null,'model-select');
+    const summary = element('summary');
+    const close = () => { disclosure.open = false; summary.focus(); };
+    select.after(disclosure);
+    disclosure.append(summary,select);
+    disclosure.addEventListener('toggle',()=>{
+      if (disclosure.open) disclosure.querySelector('input[type=search]:not([hidden])')?.focus();
+    });
+    disclosure.addEventListener('keydown',event=>{
+      if (event.key!=='Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+    });
+    refresh = () => {
+      const option = select.selectedOptions[0];
+      summary.textContent = option?.text || label;
+      summary.title = option?.value || label;
+      if (select.disabled) disclosure.open = false;
+      summary.setAttribute('aria-disabled',String(select.disabled));
+      updateModelPicker(select,label,{onChoose:()=>{
+        if (select.value==='__custom') disclosure.open = false;
+        else close();
+      }});
+    };
+    summary.onclick = event => { if (select.disabled) event.preventDefault(); };
+    compactModelPickers.set(select,refresh);
+  }
+  refresh();
+}
 function renderModelFields() {
   for (const [id,coordinator] of [['codex-model','codex'],['claude-model','claude']]) {
     const scope = modelScope(coordinator);
@@ -107,7 +140,7 @@ function renderModelFields() {
     const known = catalogs[scope].some(option=>option.id===model);
     const custom = customMode.has(scope) || Boolean(model && !known);
     const controls = [new Option('Стандартна модель CLI',''),
-      ...catalogs[scope].map(option=>new Option(option.name+' · '+option.id+
+      ...catalogs[scope].map(option=>new Option(option.name+
         (option.availability==='unverified'?' · перевірка під час запуску':''),option.id)),
       new Option('Власний ідентифікатор','__custom')];
     $(id).replaceChildren(...controls);
@@ -116,6 +149,7 @@ function renderModelFields() {
     input.hidden = !custom;
     if (document.activeElement!==input || input.dataset.scope!==scope) input.value = custom?model:'';
     input.dataset.scope = scope;
+    compactModelPicker($(id),'Модель координатора');
   }
   const match = catalogs[modelScope('claude')].find(model=>model.id===modelValue('claude'));
   $('claude-effort-status').textContent = match?.effort==null?'Доступні рівні effort не підтверджено.':
@@ -179,6 +213,7 @@ function coordinatorOptions(coordinator) {
 function startBlocker() {
   const coordinator = $('default-coordinator').value;
   const options = coordinatorOptions(coordinator);
+  if (getProject()) return 'Вебсесію можна запустити з основного проєкту.';
   if (!connected || !setup) return 'Сервер AgentForge ще недоступний. Перевір запущене вікно сервера.';
   if (!setup.workspace_ready) return setup.workspace_error || 'Робоча папка недоступна.';
   if (coordinator==='openrouter') return 'OpenRouter запускається окремо. У папці проєкту виконай: '+openrouterCommand;
@@ -238,16 +273,16 @@ function renderChoiceBar(select, group) {
 function renderLaunchChoices() {
   const provider = $('default-coordinator').value;
   const effort = provider === 'openrouter' ? null : $(provider+'-effort');
-  $('effort-control').hidden = !effort;
+  $('effort-control').hidden = !effort || ![...effort.options].some(option=>option.value && !option.disabled);
   if (effort) renderChoiceBar(effort,$('effort-choices'));
   renderChoiceBar($('native-mode'),$('mode-choices'));
   renderChoiceBar($('claude-auth'),$('auth-choices'));
 }
 function syncWorkAreas() {
   if (page === 'overview') {
-    $('agents').hidden = !hasLiveWorkers();
-    $('swarm-config').hidden = hasLiveWorkers();
-    $('worker-jump').href = hasLiveWorkers() ? '#agents' : '#swarm-config';
+    $('agents').hidden = !(status?.agents?.length || status?.finished_agents?.length);
+    $('main').classList.toggle('running',active());
+
   }
   $('top-panel').hidden = !showsSession() || !(active() || status?.local_scheduler);
 }
@@ -262,22 +297,38 @@ function controls() {
     $(id).disabled = pending || active();
   }
   const hasTask = Boolean($('prompt').value.trim());
+  const primaryProject = !getProject();
+  $('save-access').disabled = !primaryProject || active() || pending || configurationSaving;
+  $('save-settings').disabled = !primaryProject || active() || pending || configurationSaving;
   const opensChat = coordinator === 'openrouter';
   $('start').hidden = opensChat;
-  $('start').disabled = pending || active() || !hasTask || opensChat;
-  const hint = opensChat ? 'Для OpenRouter відкрий чат кнопкою нижче.' :
-    active() ? 'Уже виконується задача.' :
-    !hasTask ? 'Спочатку опиши бажаний результат.' : 'Поточні налаштування застосуються під час запуску.';
+  $('prompt-label').hidden = opensChat;
+  $('prompt').hidden = opensChat;
+  $('compose-shortcut').hidden = opensChat;
+  $('start-hint').hidden = opensChat;
+  const launchLabel = opensChat ? 'Чат OpenRouter' : 'Нове завдання';
+  if ($('launch-label').textContent !== launchLabel) $('launch-label').textContent = launchLabel;
+  $('start').disabled = pending || configurationSaving || active() || !primaryProject || !hasTask || opensChat;
+  const hint = !primaryProject && !opensChat ? 'Вебсесії запускаються з основного проєкту.' :
+    active() ? 'Уже виконується завдання.' :
+    !hasTask ? 'Спочатку опиши бажаний результат.' : startBlocker() || 'Поточні налаштування застосуються під час запуску.';
   if ($('start-hint').textContent !== hint) $('start-hint').textContent = hint;
   $('tp-launch').hidden = coordinator!=='openrouter';
-  $('launch-chat').disabled = pending || !connected || !setup?.chat_launch;
-  $('launch-chat').title = setup?.chat_launch ? '' : 'Автозапуск доступний на Windows. Скопіюй команду.';
+  const chatBlocker = openRouterBlocker();
+  $('launch-chat').disabled = pending || Boolean(chatBlocker);
+  $('launch-chat').title = chatBlocker;
+  const command = openrouterLaunchCommand();
+  if ($('launch-command').textContent !== command) $('launch-command').textContent = command;
+  $('copy-command').disabled = !validOpenRouterModel();
+  if (opensChat) renderOpenRouterStatus();
   renderChoiceBar($('default-coordinator'),$('provider-choices'));
   renderLaunchChoices();
+  for (const id of ['codex-model','claude-model','openrouter-model']) compactModelPickers.get($(id))?.();
+  updateSummary();
   syncWorkAreas();
   renderTopPanel();
   $('stop').hidden = !(active() || status?.local_scheduler);
-  $('stop').disabled = pending || !connected || !(active() || status?.local_scheduler) || status.run.state === 'stopping';
+  $('stop').disabled = pending || !connected || !(active() || status?.local_scheduler) || status?.run?.state === 'stopping';
   $('pause').disabled = pending || !connected || !(active() || status?.local_scheduler);
   const paused = status?.queue === 'paused';
   setIconText($('pause'),paused ? 'launch' : 'pause',paused ? 'Відновити чергу' : 'Пауза черги');
@@ -289,9 +340,10 @@ function renderTopPanel() {
 }
 function renderRunStatus() {
   const run = status.run;
-  $('live-reply').hidden = !run.reply;
+  const sameProvider = run.coordinator === $('default-coordinator').value;
+  $('live-reply').hidden = !sameProvider || !run.reply;
+  if (!run.id || !sameProvider) return;
   if (run.reply) $('run-reply').textContent = run.reply;
-  if (!run.id) return;
   if (run.error) { feedback(stateLabel(run.state)+' · '+run.error,'bad'); return; }
   if (run.state==='starting') { feedback('Перевірка авторизації '+coordinatorName(run.coordinator)+'…','warn'); return; }
   if (run.state==='running') {
@@ -315,65 +367,69 @@ async function loadNativeSessions() {
   if (page!=='overview' || nativeLoading) return;
   nativeLoading=true;
   try {
-    const rows=await api('native/sessions');
-    $('native-sessions').hidden = page!=='overview' || (!rows.length && !['swarm','direct'].includes(setup?.native_mode));
+    const sessions = await api('native/sessions');
+    const rows = sessions.filter(row=>!row.project || !status?.project || row.project.toLowerCase()===status.project.toLowerCase());
+    $('native-sessions').hidden = page!=='overview' || !rows.length;
+    const signature = JSON.stringify(rows);
+    if ($('native-session-list').dataset.rows === signature) return;
+    $('native-session-list').dataset.rows = signature;
     $('native-session-list').replaceChildren(...(rows.length ? rows.map(row=>element('p',
-      [coordinatorName(row.coordinator),row.model,row.project || setup?.project,num(row.active)+' активних',num(row.tasks?.completed)+' завершено'].filter(Boolean).join(' · ')))
+      [coordinatorName(row.coordinator),row.model,row.project || setup?.project,'Нативна сесія',row.active == null ? 'Телеметрія недоступна' : num(row.active)+' активних',row.tasks?.completed != null ? num(row.tasks.completed)+' завершено' : ''].filter(Boolean).join(' · ')))
       : [element('small','Активних нативних сесій немає.')]));
   } finally {nativeLoading=false;}
 }
-const executionPages = new Set(['tasks','agents','console','history']);
-let lastExecutionPage = 'tasks';
 const primaryNav = [...$('nav').querySelectorAll('[data-page]')];
-const executionNav = [...$('execution-menu').querySelectorAll('[data-execution-page]')];
-function currentButton(button, current) {
-  if (current) button.setAttribute('aria-current','page');
-  else button.removeAttribute('aria-current');
-}
-function route(next, load = true) {
-  if (next === 'execution') next = lastExecutionPage;
-  const inExecution = executionPages.has(next);
-  if (inExecution) lastExecutionPage = next;
-  page = next;
-  $('main').dataset.view = next;
-  $('execution-header').hidden = !inExecution;
-  const section = inExecution ? 'execution' : next;
-  primaryNav.forEach(button => currentButton(button,button.dataset.page === section));
-  executionNav.forEach(button => currentButton(button,inExecution && button.dataset.executionPage === next));
-  const shown = {
-    overview:['launch-board','work-status','swarm-config','compose','native-sessions','agents','session'],
-    agents:['work-status','session','agents','agent-inspector'],
-    tasks:['work-status','session','desk','tasks','console'],
-    console:splitConsole?['work-status','session','desk','console','tasks','split']:['work-status','session','desk','console'],
-    history:['history'],settings:['settings','system'],
-  };
-  for (const id of ['launch-board','work-status','top-panel','swarm-config','native-sessions','compose','system','agents','session','agent-inspector','desk','console','tasks','split','history','settings']) {
-    $(id).hidden = !shown[next].includes(id);
+function route(next) {
+  page = next === 'execution' ? 'tasks' : next;
+  $('main').dataset.view = page;
+  $('overview-heading').hidden = page !== 'overview';
+  $('execution-header').hidden = page !== 'tasks';
+  $('console').hidden = page !== 'tasks';
+  for (const button of primaryNav) {
+    if (button.dataset.page === (page === 'tasks' ? 'execution' : page)) button.setAttribute('aria-current','page');
+    else button.removeAttribute('aria-current');
   }
+  const areas = {overview:['launch-board','work-status','native-sessions','agents'],tasks:['desk'],settings:['settings']};
+  for (const ids of Object.values(areas)) for (const id of ids) $(id).hidden = !areas[page].includes(id);
   syncWorkAreas();
-  $('desk').classList.toggle('single',next!=='console' || !splitConsole);
-  $('console-tasks').setAttribute('aria-pressed',String(splitConsole));
-  if (next==='history') action(()=>loadHistory())();
-  if (next==='console' || next==='tasks') showConsole();
-  if (next==='overview') { action(()=>loadModelCatalog())(); action(()=>loadWorkerCatalog())(); }
-  if (next==='tasks' || next==='console' && splitConsole) action(loadTasks)();
-  if (connected && showsSession()) renderOverviewStatus(status,overviewActions);
-  if (next==='overview' && connected) loadNativeSessions().catch(error=>notice(error.message));
-  if (next==='agents' && load) action(()=>refreshAgents(status))();
+  if (page==='tasks') { showConsole(); action(loadTasks)(); }
+  if (page==='overview' && connected) {
+    renderOverviewStatus(status,overviewActions);
+    action(loadNativeSessions)();
+  }
 }
 for (const button of primaryNav) button.onclick = () => route(button.dataset.page);
-for (const button of executionNav) button.onclick = () => route(button.dataset.executionPage);
+for (const button of document.querySelectorAll('[data-dismiss]')) button.onclick = () => button.closest('dialog').close();
+function showWorkerConfig(expanded, restoreFocus = false) {
+  $('swarm-config').hidden = !expanded;
+  $('worker-jump').setAttribute('aria-expanded',String(expanded));
+  if (expanded) action(()=>loadWorkerCatalog())();
+  else if (restoreFocus) $('worker-jump').focus();
+}
+$('worker-jump').onclick = () => showWorkerConfig($('swarm-config').hidden);
+$('close-worker-config').onclick = () => showWorkerConfig(false,true);
+$('swarm-config').onkeydown = event => {
+  if (event.key !== 'Escape' || event.defaultPrevented) return;
+  event.preventDefault();
+  showWorkerConfig(false,true);
+};
+let historyLoaded = false;
+$('execution-history').onclick = () => {
+  $('history').showModal();
+  if (!historyLoaded) action(async()=>{ await loadHistory(); historyLoaded = true; })();
+};
+$('browse-agents').onclick = () => { $('agent-inspector').showModal(); action(()=>refreshAgents(status))(); };
 const toggleNav = compact => {
   document.body.classList.toggle('compact',compact);
   $('nav-toggle').setAttribute('aria-expanded',String(!compact));
   $('nav-toggle').setAttribute('aria-label',compact?'Розгорнути навігацію':'Згорнути навігацію');
   storage.set('agentforge.nav',compact?'1':'0');
 };
-toggleNav(storage.get('agentforge.nav')==='1');
+toggleNav(storage.get('agentforge.nav')!=='0');
 $('nav-toggle').onclick = () => toggleNav(!document.body.classList.contains('compact'));
 
 const separator = $('split');
-let width = Number(storage.get('agentforge.split')) || 62;
+let width = Number(storage.get('agentforge.split')) || 44;
 function resize(value) {
   width = Math.round(Math.min(75,Math.max(30,value)));
   $('desk').style.setProperty('--console-width',width+'%');
@@ -393,7 +449,7 @@ separator.onkeydown = event => {
   event.preventDefault();
   resize(width+delta);
 };
-$('console-tasks').onclick = () => { splitConsole = !splitConsole; route('console'); };
+
 
 function setupFilterBar(scope, all, advanced, trigger) {
   const panel = $(scope === 'task' ? 'tasks' : 'console');
@@ -421,34 +477,48 @@ const eventAdvanced = ['event-task','event-session','event-model','event-attempt
 setupFilterBar('task',['task-search','task-filter',...taskAdvanced],taskAdvanced,'task-search');
 setupFilterBar('event',['event-search','source',...eventAdvanced],eventAdvanced,'event-model');
 
-const openAgent = id => action(async () => { route('agents',false); await selectAgent(id); await refreshAgents(status); })();
-const overviewActions = {
-  openAgent,
-  openSession: () => {
-    if (page !== 'overview') route('overview');
-    $('session').scrollIntoView({block:'nearest'});
-  },
+const openAgent = id => action(async () => {
+  if (!$('agent-inspector').open) $('agent-inspector').showModal();
+  await selectAgent(id);
+})();
+document.addEventListener('inspect-task',event=>openAgent(event.detail));
+$('inspector-log').onclick = () => {
+  $('agent-inspector').close();
+  route('tasks');
+  filterEvents($('agent-inspector').dataset.task || '');
+  $('events').focus();
 };
-let lastAgentRefresh = 0;
+document.querySelector('.agent-catalog').addEventListener('toggle',event=>{
+  if (event.target.open) action(()=>refreshAgents(status))();
+});
+const overviewActions = {openAgent};
 let lastNativeRefresh = 0;
 
 let refreshAgain = false;
+let lastSnapshot;
+let tasksInvalid = false;
 async function refresh() {
   if (statusLoading) { refreshAgain = true; return; }
   statusLoading = true;
   try {
     status = await api('status?limit=5');
+    const {log, ...run} = status.run;
+    const signature = JSON.stringify({...status,run});
+    const changed = lastSnapshot !== signature || !connected;
+    lastSnapshot = signature;
     const limits = status.run.subscription_limits;
-    $('claude-limits').textContent = limits?.length ? limits.map(row=>[
+    const limitText = limits?.length ? limits.map(row=>[
       row.scope?.model?.display_name || row.kind, num(row.percent)+'%',
       row.resets_at ? new Date(row.resets_at).toLocaleString('uk-UA') : '',
     ].filter(Boolean).join(' · ')).join(' | ') : 'Ліміти підписки: недоступно';
+    if ($('claude-limits').textContent!==limitText) $('claude-limits').textContent=limitText;
     connected = true;
-    if (!setup) await loadSetup();
-    if (showsSession()) renderOverviewStatus(status,overviewActions);
-    renderRunStatus();
-    components();
-    controls();
+    if (!setup?.project) await loadSetup();
+    if (changed) {
+      if (showsSession()) renderOverviewStatus(status,overviewActions);
+      renderRunStatus();
+      controls();
+    }
     if (showsSession()) updateMcpHealth(recentStreamRows());
     if (page === 'overview') {
       if (Date.now()-lastNativeRefresh >= 4000) {
@@ -456,11 +526,10 @@ async function refresh() {
         loadNativeSessions().catch(error=>notice(error.message));
       }
     }
-    if (page === 'agents' && Date.now()-lastAgentRefresh>=1500) {
-      lastAgentRefresh = Date.now();
-      action(()=>refreshAgents(status))();
-    }
-    if (page === 'tasks' || page === 'console' && splitConsole) await loadTasks();
+    const updateTasks = changed || tasksInvalid;
+    tasksInvalid = false;
+    if (updateTasks && $('agent-inspector').open) action(()=>refreshAgents(status))();
+    if (updateTasks && page === 'tasks') action(loadTasks)();
   } catch (error) {
     connected = false;
     setConnection('Поза мережею','bad');
@@ -470,28 +539,10 @@ async function refresh() {
     if (refreshAgain) { refreshAgain = false; scheduleRefresh(); }
   }
 }
-// ~4 refreshes/s at most however many SSE events arrive
+// Collapse bursts of state changes into a single snapshot.
 function scheduleRefresh() {
   if (timer || document.hidden) return;
-  timer = setTimeout(() => { timer = undefined; if (!document.hidden) refresh(); },250);
-}
-function components() {
-  const coordinator = $('default-coordinator').value;
-  const statuses = [
-    ['MCP',setup?.mcp_connected],['OpenRouter',setup?.key_saved],
-    [coordinatorName(coordinator),setup?.[coordinator+'_authenticated']],['Git',setup?.git_verified],
-  ];
-  const strip = $('components');
-  const signature = JSON.stringify(statuses);
-  if (strip.dataset.signature === signature) return;
-  strip.dataset.signature = signature;
-  strip.replaceChildren(...statuses.map(([name,value]) => {
-    const chip = setIconText(element('span'),value == null ? 'wait' : value ? 'ready' : 'error',name);
-    chip.title = value == null ? name+' · Не перевірено' : name+(value?' · Готово':' · Не готово');
-    chip.setAttribute('aria-label',chip.title);
-    chip.dataset.tone = value == null ? 'unknown' : value ? 'good' : 'bad';
-    return chip;
-  }));
+  timer = setTimeout(() => { timer = undefined; if (!document.hidden) refresh(); },600);
 }
 async function loadSetup(withDiagnostics = false) {
   const result = await api(withDiagnostics?'diagnostics':'setup');
@@ -526,15 +577,18 @@ async function loadSetup(withDiagnostics = false) {
   if (setup.codex_models) catalogs.codex = setup.codex_models.map(id=>({id,name:id}));
   if (setup.claude_account_models) catalogs.account = setup.claude_account_models;
   renderModelFields();
-  if ($('claude-auth').value==='api' && setup.anthropic_api_configured && !catalogs.api.length) loadModelCatalog();
+  if ($('default-coordinator').value==='claude' && $('claude-auth').value==='api' && setup.anthropic_api_configured && !catalogs.api.length) action(()=>loadModelCatalog())();
   $('claude-diagnostics').textContent = [setup.claude_version,
     setup.claude_authenticated?'Вхід підтверджено · '+setup.claude_auth_method:setup.claude_error || (setup.claude_installed?'Перевір вхід Claude':'CLI відсутній'),mcp].filter(Boolean).join(' · ');
-  $('retries').value = setup.retries ?? '';
-  $('worker-isolation').value = setup.worker_isolation || 'best_effort';
-  $('openrouter-consent').checked = setup.openrouter_consent === true;
-  $('access-mode').value = setup.access_mode || 'workspace';
-  $('access-paths').value = (setup.access_directories || []).join('\n');
-  $('access-mode').onchange();
+  if (!accessDirty) {
+    $('max-attempts').value = setup.recovery_max_attempts ?? setup.recovery?.max_attempts ?? 4;
+    $('retries').value = setup.retries ?? '';
+    $('worker-isolation').value = setup.worker_isolation || 'best_effort';
+    $('openrouter-consent').checked = setup.openrouter_consent === true;
+    $('access-mode').value = setup.access_mode || 'workspace';
+    $('access-paths').value = (setup.access_directories || []).join('\n');
+    $('access-mode').onchange();
+  }
   if (!workerSelectionDirty) {
     workerCount = setup.max_workers ?? 3;
     $('native-mode').value = setup.native_mode || 'auto';
@@ -552,12 +606,13 @@ async function loadSetup(withDiagnostics = false) {
     workerFallbacks = [...(setup.worker_fallbacks || [])];
     workerNames = [...(setup.worker_names || [])];
     workerRoles = [...(setup.worker_roles || [])];
+    workerHarnesses = [...(setup.worker_harnesses || [])];
   }
   showCoordinatorSettings();
+  if ($('default-coordinator').value==='openrouter') action(()=>loadWorkerCatalog())();
   renderWorkerCatalog();
   renderProfiles();
   $('open-workspace').disabled = !setup.workspace_ready;
-  components();
   controls();
 }
 function sessionOperation(fn) {
@@ -575,6 +630,9 @@ function showCoordinatorSettings() {
   for (const name of ['codex','claude','openrouter']) $(name+'-settings').hidden = name!==provider;
 }
 $('default-coordinator').onchange = () => {
+  feedback();
+  notice();
+  $('live-reply').hidden = true;
   workerSelectionDirty = true;
   showCoordinatorSettings();
   $('anthropic-approved').checked = false;
@@ -582,7 +640,7 @@ $('default-coordinator').onchange = () => {
   if ($('default-coordinator').value==='claude') action(()=>loadModelCatalog())();
   if ($('default-coordinator').value==='openrouter') action(()=>loadWorkerCatalog())();
 };
-$('native-mode').onchange = () => { workerSelectionDirty = true; };
+$('native-mode').onchange = () => { workerSelectionDirty = true; updateSummary(); };
 for (const id of ['codex-effort','claude-effort','claude-auth']) {
   const control = $(id);
   const saved = storage.get('agentforge.'+id);
@@ -622,11 +680,11 @@ for (const coordinator of ['codex','claude']) {
 }
 renderModelFields();
 setInterval(() => {
-  if (!document.hidden && page==='overview' && $('claude-auth').value==='account' && !setup?.claude_authenticated) loadModelCatalog(true).catch(()=>{});
+  if (!document.hidden && page==='overview' && $('default-coordinator').value==='claude' && $('claude-auth').value==='account' && !setup?.claude_authenticated) loadModelCatalog(true).catch(()=>{});
 },20000);
 $('compose').onsubmit = async event => {
   event.preventDefault();
-  if (pending || active()) return;
+  if (pending || configurationSaving || active()) return;
   const blocker = startBlocker();
   if (blocker) { feedback(blocker,'bad'); return; }
   pending = true;
@@ -649,7 +707,7 @@ $('compose').onsubmit = async event => {
   }
 };
 $('compose').onkeydown = event => {
-  if (event.key==='Enter' && event.ctrlKey && !event.repeat) {
+  if (!$('start').hidden && event.key==='Enter' && event.ctrlKey && !event.repeat) {
     event.preventDefault();
     $('compose').requestSubmit();
   }
@@ -660,12 +718,14 @@ $('stop').onclick = sessionOperation(async () => {
   catch (error) { feedback(error.message,'bad'); throw error; }
 });
 $('pause').onclick = sessionOperation(() => api('run/queue',{action:status.queue==='paused'?'resume':'pause'}));
-$('launch-chat').onclick = action(async () => {
-  await api('openrouter/launch',{});
+$('launch-chat').onclick = sessionOperation(async () => {
+  const blocker = openRouterBlocker();
+  if (blocker) throw new Error(blocker);
+  await api('openrouter/launch',{model:openrouterModel});
   notice('Чат OpenRouter відкрито в окремому вікні консолі.');
 });
 $('copy-command').onclick = action(async () => {
-  await navigator.clipboard.writeText(openrouterCommand);
+  await navigator.clipboard.writeText(openrouterLaunchCommand());
   notice('Команду скопійовано. Виконай її в папці проєкту.');
 });
 $('open-workspace').onclick = action(() => api('workspace/open',{}));
@@ -681,6 +741,7 @@ $('save-key').onclick = action(async () => {
 });
 let workerCatalog;
 let workerCatalogRequest;
+let workerCatalogAt = 0;
 let workerSelectionDirty = false;
 let workerCount = 3;
 let openrouterModel = "";
@@ -688,9 +749,40 @@ let workerModels = [];
 let workerFallbacks = [];
 let workerNames = [];
 let workerRoles = [];
+let workerHarnesses = [];
 let openWorkerEditor = -1;
 const activeSlots = values => Array.from({length:workerCount}, (_,index)=>values[index] || '');
 
+function updateSummary() {
+  const models = [...new Set(activeSlots(workerModels).map(id=>id ? id.split('/').at(-1) : 'Авто'))];
+  const profile = $('swarm-profile').value ? $('swarm-profile').selectedOptions[0]?.text : '';
+  const mode = $('native-mode').selectedOptions[0]?.text;
+  const summary = [workerCount+' ворк.',models.join(', '),mode,profile,workerSelectionDirty?'Є зміни':''].filter(Boolean).join(' · ');
+  if ($('config-summary').textContent !== summary) $('config-summary').textContent = summary;
+}
+function validOpenRouterModel() {
+  return Boolean(openrouterModel && openrouterModel.length<=160 && /^openrouter\/[A-Za-z0-9][A-Za-z0-9._/-]*:free$/.test(openrouterModel));
+}
+function openRouterBlocker() {
+  if (!connected || !setup) return 'Сервер AgentForge ще недоступний.';
+  if (!setup.key_saved) return 'Збережи ключ OpenRouter у налаштуваннях.';
+  if (!setup.opencode_installed) return 'OpenCode CLI не знайдено в PATH.';
+  if (!validOpenRouterModel()) return 'Обери безкоштовну модель координатора з підтримкою інструментів.';
+  if (workerCatalog && !workerCatalog.some(row=>row.id===openrouterModel && row.tools===true)) {
+    return 'Обрана модель недоступна в каталозі. Вибери іншу.';
+  }
+  if (!setup.chat_launch) return 'Автозапуск доступний на Windows. Скопіюй команду.';
+  return '';
+}
+function renderOpenRouterStatus() {
+  const node = $('openrouter-coordinator-status');
+  const text = workerCatalogRequest && !openrouterModel ? 'Завантажую моделі OpenRouter…' :
+    $('catalog-status').dataset.error ? $('catalog-status').textContent : openRouterBlocker();
+  if (node.textContent!==text) node.textContent = text;
+}
+function openrouterLaunchCommand() {
+  return validOpenRouterModel() ? openrouterCommand+' '+openrouterModel : openrouterCommand;
+}
 function renderWorkerCatalog() {
   const rows = workerCatalog || [];
   const coordinator = $('openrouter-model');
@@ -700,22 +792,18 @@ function renderWorkerCatalog() {
     coordinator.append(new Option(openrouterModel+' · маршрут не підтверджено',openrouterModel));
   }
   coordinator.value = openrouterModel;
-  const showStatus = () => {
-    const compatible = rows.some(row=>row.id===openrouterModel && row.tools===true);
-    const text = !openrouterModel?'Оберіть безкоштовну модель з інструментами':
-      !compatible?'Моделі немає в завантаженому каталозі':
-      !setup?.key_saved?'Збережи ключ OpenRouter у розширених налаштуваннях':
-      !setup?.opencode_installed?'OpenCode CLI не знайдено':'Безкоштовна модель у каталозі · ключ збережено';
-    const status = $('openrouter-coordinator-status');
-    status.textContent = text;
-    status.classList.toggle('good',Boolean(compatible && setup?.key_saved && setup?.opencode_installed));
+  coordinator.onchange = () => {
+    openrouterModel = coordinator.value;
+    workerSelectionDirty = true;
+    notice();
+    controls();
   };
-  coordinator.onchange = () => { openrouterModel = coordinator.value; workerSelectionDirty = true; showStatus(); };
-  showStatus();
+  compactModelPicker(coordinator,'Модель OpenRouter');
   const syncCount = () => {
     const manual = activeSlots(workerModels).filter(Boolean).length;
-    $('worker-count').textContent = workerCount+' / 5 · Автовибір: '+(workerCount-manual)+' · Вручну: '+manual;
+    $('worker-count').textContent = workerCount+' із 5 · '+(workerCount-manual)+' авто'+(manual?' · '+manual+' вручну':'');
   };
+  updateSummary();
   syncCount();
   const catalogNote = $('catalog-status');
   if (workerCatalog && !catalogNote.dataset.error) {
@@ -731,7 +819,12 @@ function renderWorkerCatalog() {
     const model = workerModels[index] || '';
     select.setAttribute('aria-label', 'Модель воркера '+(index+1));
     select.append(new Option('Автовибір', ''));
-    for (const row of rows) select.append(new Option(row.name, row.id));
+    for (const row of rows) {
+      const capabilities = row.tools == null ? '' : row.tools ? ' · tools' : ' · без tools';
+      const option = new Option(row.name+' · free'+capabilities,row.id);
+      option.title = row.id;
+      select.append(option);
+    }
     if (model && !rows.some(row=>row.id===model)) select.append(new Option(model,model));
     select.value = model;
     const details = element('small',null,'worker-model-hint');
@@ -739,8 +832,8 @@ function renderWorkerCatalog() {
     const reserve = element('small',null,'worker-reserve');
     const updateDetails = () => {
       const row = rows.find(entry=>entry.id===select.value);
-      details.textContent = row ? 'Модель вибрано вручну' :
-        select.value ? 'Моделі немає в поточному каталозі' : 'Автовибір підбирає модель під завдання.';
+      details.textContent = row ? row.id + (row.tools == null ? '' : row.tools ? ' · tools' : ' · без tools') :
+        select.value ? 'Моделі немає в поточному каталозі' : '';
       details.dataset.tone = select.value && !row ? 'warn' : 'unknown';
       const id = workerFallbacks[index];
       reserve.textContent = id ? 'Резерв: '+(rows.find(row=>row.id===id)?.name || id) : '';
@@ -751,6 +844,7 @@ function renderWorkerCatalog() {
       workerSelectionDirty = true;
       updateDetails();
       syncCount();
+      updateSummary();
       syncModelActions();
     };
     updateDetails();
@@ -768,6 +862,7 @@ function renderWorkerCatalog() {
       workerFallbacks[index] = fallback.value;
       workerSelectionDirty = true;
       updateDetails();
+      updateSummary();
     };
     let nameInput;
     for (const [title, values] of [['Назва',workerNames],['Роль',workerRoles]]) {
@@ -789,12 +884,19 @@ function renderWorkerCatalog() {
     fallbackLabel.append(element('span','Резервна модель'));
     fallbackLabel.append(fallback);
     advanced.append(fallbackLabel);
+    const harnessLabel = element('label','Harness');
+    const harness = element('select');
+    for (const name of setup?.available_harnesses || ['opencode']) harness.append(new Option(name,name));
+    harness.value = workerHarnesses[index] || 'opencode';
+    harness.onchange = () => { workerHarnesses[index]=harness.value; workerSelectionDirty=true; updateSummary(); };
+    harnessLabel.append(harness);
+    advanced.append(harnessLabel);
     const remove = element('button',null,'remove-worker');
     remove.type = 'button';
     iconAction(remove,'trash','Видалити воркера '+(index+1));
     remove.disabled = workerCount <= 1;
     remove.onclick = () => {
-      for (const list of [workerModels, workerFallbacks, workerNames, workerRoles]) list.splice(index,1);
+      for (const list of [workerModels, workerFallbacks, workerNames, workerRoles, workerHarnesses]) list.splice(index,1);
       workerCount--;
       if (openWorkerEditor === index) openWorkerEditor = -1;
       else if (openWorkerEditor > index) openWorkerEditor--;
@@ -807,6 +909,7 @@ function renderWorkerCatalog() {
     const modelChoices = element('div',null,'worker-model-actions');
     const autoModel = setIconText(element('button'),'auto','Автовибір');
     autoModel.type = 'button';
+    autoModel.title = 'Автовибір підбирає модель під завдання.';
     const manualModel = element('button',null,'choose-worker-model');
     manualModel.type = 'button';
     const modelPanel = element('div',null,'worker-model-panel');
@@ -863,7 +966,7 @@ function renderWorkerCatalog() {
     edit.onclick = () => {
       const open = advanced.hidden;
       if (open) {
-        const previous = $('worker-model-slots').querySelector('[aria-expanded="true"]');
+        const previous = $('worker-model-slots').querySelector('.worker-icon-actions [aria-expanded="true"]');
         previous?.click();
       }
       openWorkerEditor = open ? index : -1;
@@ -872,6 +975,8 @@ function renderWorkerCatalog() {
     };
     advanced.onkeydown = event => {
       if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
       openWorkerEditor = -1;
       setOpen(false);
       edit.focus();
@@ -883,21 +988,23 @@ function renderWorkerCatalog() {
   }));
 }
 async function loadWorkerCatalog(force=false) {
-  if (workerCatalog && !force) return;
+  if (workerCatalog && !force && Date.now()-workerCatalogAt<600000) return;
   if (workerCatalogRequest) return workerCatalogRequest;
   delete $('catalog-status').dataset.error;
   $('catalog-status').textContent='Завантаження каталогу…';
   workerCatalogRequest=(async()=>{
     try {
       workerCatalog=await api('model-catalog');
+      workerCatalogAt=Date.now();
     } catch(error) { $('catalog-status').dataset.error='true'; $('catalog-status').textContent=error.message; }
-    finally { workerCatalogRequest=null;renderWorkerCatalog(); }
+    finally { workerCatalogRequest=null;renderWorkerCatalog();controls(); }
   })();
+  if ($('default-coordinator').value==='openrouter') renderOpenRouterStatus();
   return workerCatalogRequest;
 }
 $('add-worker').onclick = () => {
   if (workerCount>=5) return;
-  for (const list of [workerModels,workerFallbacks,workerNames,workerRoles]) list[workerCount] = '';
+  for (const list of [workerModels,workerFallbacks,workerNames,workerRoles,workerHarnesses]) list[workerCount] = '';
   workerCount++;
   workerSelectionDirty = true;
   renderWorkerCatalog();
@@ -916,7 +1023,7 @@ function renderProfiles() {
   profile.replaceChildren(new Option('Своя конфігурація',''),
     ...readProfiles().map((row,index)=>new Option(row.name,String(index))));
   profile.value = [...profile.options].some(option=>option.value===previous) ? previous : '';
-  renderChoiceBar(profile,$('profile-choices'));
+
 }
 $('save-profile').onclick = action(() => {
   const name = $('profile-name').value.trim();
@@ -926,7 +1033,7 @@ $('save-profile').onclick = action(() => {
     name, coordinator:$('default-coordinator').value, openrouterModel,
     mode:$('native-mode').value, workers:workerCount,
     models:activeSlots(workerModels), fallbacks:activeSlots(workerFallbacks),
-    names:activeSlots(workerNames), roles:activeSlots(workerRoles),
+    names:activeSlots(workerNames), roles:activeSlots(workerRoles),harnesses:activeSlots(workerHarnesses),
     codex:modelValue('codex'), claude:modelValue('claude'),
     codexEffort:$('codex-effort').value, claudeEffort:$('claude-effort').value, claudeAuth:$('claude-auth').value,
   });
@@ -934,13 +1041,18 @@ $('save-profile').onclick = action(() => {
   $('profile-name').value = '';
   renderProfiles();
   $('swarm-profile').value = String(profiles.length-1);
-  renderChoiceBar($('swarm-profile'),$('profile-choices'));
+  $('profile-editor').open = false;
+  updateSummary();
   notice('Профіль збережено.');
 });
 $('swarm-profile').onchange = () => {
   if ($('swarm-profile').value==='') return;
   const profile = readProfiles()[Number($('swarm-profile').value)];
   if (!profile) return;
+  if ($('default-coordinator').value !== profile.coordinator) {
+    feedback();
+    $('live-reply').hidden = true;
+  }
   $('default-coordinator').value = profile.coordinator;
   $('native-mode').value = profile.mode;
   workerCount = Math.max(1,Math.min(5,Number(profile.workers) || 3));
@@ -949,6 +1061,7 @@ $('swarm-profile').onchange = () => {
   workerFallbacks = [...profile.fallbacks];
   workerNames = [...profile.names];
   workerRoles = [...profile.roles];
+  workerHarnesses = [...(profile.harnesses || [])];
   if (profile.claudeAuth) $('claude-auth').value = profile.claudeAuth;
   if (profile.codexEffort != null) $('codex-effort').value = profile.codexEffort;
   if (profile.claudeEffort != null) $('claude-effort').value = profile.claudeEffort;
@@ -959,28 +1072,33 @@ $('swarm-profile').onchange = () => {
   renderModelFields();
   renderWorkerCatalog();
   controls();
+  if ($('default-coordinator').value==='openrouter') action(()=>loadWorkerCatalog())();
   notice('Профіль завантажено.');
 };
-function saveConfiguration(button, update) {
+function saveConfiguration(update) {
   return async () => {
+    if (getProject()) throw Error('Налаштування виконання належать основному проєкту.');
+    if (configurationSaving) throw Error('Зачекай, поки завершиться збереження.');
     if (!setup?.workspace_ready) throw Error('Робоча папка ще недоступна.');
-    button.disabled = true;
+    configurationSaving = true;
+    controls();
     try {
       const changes = update();
       await api('settings',{max_workers:setup.max_workers,retries:setup.retries,
         allowed_models:setup.allowed_models || [],...changes});
       Object.assign(setup,changes);
     } finally {
-      button.disabled = false;
+      configurationSaving = false;
+      controls();
     }
   };
 }
-const applySwarm = saveConfiguration($('save-settings'),()=>({
+const applySwarm = saveConfiguration(()=>({
   max_workers:workerCount,native_mode:$('native-mode').value,
   coordinator:$('default-coordinator').value,openrouter_model:openrouterModel,
   coordinator_options:coordinatorOptions($('default-coordinator').value),
   worker_models:activeSlots(workerModels),worker_fallbacks:activeSlots(workerFallbacks),
-  worker_names:activeSlots(workerNames),worker_roles:activeSlots(workerRoles),
+  worker_names:activeSlots(workerNames),worker_roles:activeSlots(workerRoles),worker_harnesses:activeSlots(workerHarnesses).map(h=>h || 'opencode'),
 }));
 $('save-settings').onclick = async () => {
   const message = $('swarm-feedback');
@@ -998,27 +1116,39 @@ $('save-settings').onclick = async () => {
     message.textContent = error.message;
   }
 };
-const saveAccess = saveConfiguration($('save-access'),()=>({
-  retries:$('retries').valueAsNumber,worker_isolation:$('worker-isolation').value,openrouter_consent:$('openrouter-consent').checked,
+const saveAccess = saveConfiguration(()=>({
+  recovery:{...setup.recovery,max_attempts:$('max-attempts').valueAsNumber},retries:$('retries').valueAsNumber,worker_isolation:$('worker-isolation').value,openrouter_consent:$('openrouter-consent').checked,
   access_mode:$('access-mode').value,
   access_directories:$('access-paths').value.split('\n').map(value=>value.trim()).filter(Boolean),
 }));
-$('save-access').onclick = action(async () => {
-  await saveAccess();
-  await loadSetup();
-  notice('Налаштування збережено.');
+const accessFeedback = $('access-feedback');
+$('settings').addEventListener('input',event=>{
+  if (event.target.id==='key') return;
+  accessDirty = true;
+  accessFeedback.textContent='Є незбережені зміни';
 });
+$('save-access').onclick = async () => {
+  for (const id of ['max-attempts','retries']) if (!$(id).reportValidity()) return;
+  accessFeedback.textContent='Збереження…';
+  try {
+    await saveAccess();
+    accessDirty = false;
+    accessFeedback.textContent='Збережено';
+  } catch (error) { accessFeedback.textContent=error.message; }
+};
 for (const id of ['prompt','anthropic-approved']) $(id).addEventListener('input', controls);
 setInterval(() => {
-  if (page !== 'overview' || document.hidden) return;
+  if (document.hidden) return;
   tickOverview();
   const run = status?.run;
-  if (!run?.started_at) return;
+  if (!run?.started_at) { if ($('time').textContent !== '—') $('time').textContent='—'; return; }
   const seconds = Math.max(0,Math.floor((run.ended_at || Date.now()/1000)-run.started_at));
-  $('time').textContent = [Math.floor(seconds/3600),Math.floor(seconds/60)%60,seconds%60].map(n=>String(n).padStart(2,'0')).join(':');
+  const elapsed = [Math.floor(seconds/3600),Math.floor(seconds/60)%60,seconds%60].map(n=>String(n).padStart(2,'0')).join(':');
+  if ($('time').textContent !== elapsed) $('time').textContent=elapsed;
 },1000);
 
 historyRepeat(run=>{
+  $('history').close();
   route('overview');
   $('prompt').value=run.prompt;
   $('prompt').dispatchEvent(new Event('input'));
@@ -1027,21 +1157,25 @@ historyRepeat(run=>{
 
 route('overview');
 setInterval(() => {
-  if (!document.hidden && !streamOnline) loadNativeSessions().catch(()=>{});
+  if (document.hidden) return;
+  if (!streamOnline || active() || status?.local_scheduler) scheduleRefresh();
+  else if (page==='overview') loadNativeSessions().catch(()=>{});
 },4000);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) return;
-  if (page === 'console' || page === 'tasks') showConsole();
+  if (page === 'tasks') showConsole();
   scheduleRefresh();
 });
-refresh();
 const checkComponents = action(async () => {
   $('component-check').disabled = true;
   try { await loadSetup(true); } finally { $('component-check').disabled = false; }
 });
 $('component-check').onclick = checkComponents;
-checkComponents();
-connectEvents(scheduleRefresh,text => {
+refresh().then(checkComponents);
+connectEvents(batch => {
+  if (!batch || batch.some(row=>row.type?.startsWith('task.') || row.message==='Task queued')) tasksInvalid = true;
+  if (!batch || batch.some(row=>isDashboardEvent(row) || row.source==='mcp' || row.source==='scheduler' || row.source==='native')) scheduleRefresh();
+},text => {
   streamOnline = text.includes('SSE');
   setConnection(text,streamOnline?'good':'warn');
   setOverviewStream(text.includes('SSE')?'online':'fallback');
@@ -1067,9 +1201,9 @@ async function loadProjects() {
     projectSelect.replaceChildren(...options);
   }
   projectSelect.value = known && chosen !== def ? chosen : '';
-  const group = $('project-choices');
-  renderChoiceBar(projectSelect,group);
-  group.hidden = !options.length;
+  projectSelect.hidden = false;
+  projectSelect.title = projectSelect.selectedOptions[0]?.title || '';
+  $('workspace').hidden = true;
 }
 // Reload resets per-project state (event cursor, caches) and reconnects SSE with the new project=.
 projectSelect.onchange = () => { setProject(projectSelect.value); location.reload(); };

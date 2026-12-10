@@ -26,7 +26,7 @@ from datetime import datetime
 from .config import DEFAULT_PORT, access_directories, is_within
 from dataclasses import replace
 import secrets
-from .native import NativeGateway, token_file
+from .native import NativeGateway, integrate, token_file, worktree_diff
 from .projects import known, recover_all, scheduler_lease
 from .recovery import RecoveryPolicy
 from .policy import delegation_denied
@@ -136,6 +136,10 @@ class Dashboard:
         settings = self.agent.settings if self.agent else None
         return {"key_saved": key_saved, "key_error": key_error,"sqlite_ready":self.agent is not None,
                 'max_workers':settings.max_workers if settings else None,'retries':settings.retries if settings else None,
+                'worker_harnesses':settings.worker_harnesses if settings else (),
+                'available_harnesses':sorted(HARNESSES),
+                'recovery':dict(settings.recovery or {}) if settings else {},
+                'recovery_max_attempts':RecoveryPolicy.from_dict(settings.recovery if settings else None).max_attempts,
                 'allowed_models':settings.allowed_models if settings else (),
                 'coordinator':settings.coordinator if settings else 'codex',
                 'coordinator_options':settings.coordinator_options if settings else None,
@@ -350,7 +354,7 @@ class Dashboard:
             options = replace(options or CoordinatorOptions(),directories=directories)
             self.run.start(str(self.project),task,coordinator,options)
 
-    def launch_openrouter_chat(self, project, port):
+    def launch_openrouter_chat(self, project, port, model=None):
         """Open `agentforge.cli openrouter-chat` in its own console. The key is read by that process from the credential
         store: never put it on argv or in the environment here."""
         if os.name != 'nt':
@@ -360,8 +364,12 @@ class Dashboard:
         if denied:
             raise ValueError(denied)
         settings = ctx.agent.settings if ctx.agent else Settings.load(ctx.root/'.agentforge'/'settings.json')
-        if not (settings.openrouter_model or (self.agent and self.agent.settings.openrouter_model)):
-            raise ValueError('Обери модель координатора OpenRouter й застосуй налаштування.')
+        if model is None:
+            model = settings.openrouter_model or (self.agent and self.agent.settings.openrouter_model)
+        if not model:
+            raise ValueError('Обери модель координатора OpenRouter.')
+        if not isinstance(model,str) or len(model)>160 or not re.fullmatch(r'openrouter/[A-Za-z0-9][A-Za-z0-9._/-]*:free',model):
+            raise ValueError('Обери безкоштовну модель OpenRouter з каталогу.')
         if not read_key():
             raise ValueError('Збережи ключ OpenRouter у налаштуваннях.')
         key = norm(ctx.root)
@@ -369,7 +377,7 @@ class Dashboard:
             if (old := self.chats.get(key)) and old.poll() is None:
                 raise ValueError('Чат OpenRouter для цього проєкту вже відкрито.')
             self.chats[key] = subprocess.Popen(
-                [sys.executable,'-m','agentforge.cli','openrouter-chat','--project',str(ctx.root),'--port',str(port)],
+                [sys.executable,'-m','agentforge.cli','openrouter-chat','--project',str(ctx.root),'--port',str(port),model],
                 cwd=Path(__file__).resolve().parents[1],creationflags=subprocess.CREATE_NEW_CONSOLE)
 
     def task_action(self, task_id, action, project=None):
@@ -378,6 +386,17 @@ class Dashboard:
             raise ValueError('Робоча папка недоступна.')
         with self.control_lock:
             store = ctx.store
+            if action in ('accept','rework','integrate'):
+                task = store.task(task_id)
+                if task['status'] != 'completed' or task['integrated_at'] is not None:
+                    raise ValueError('Дія доступна для завершеного завдання до підтвердження інтеграції.')
+                if action == 'integrate':
+                    if not ctx.agent or not task['reviewed'] or not task['accepted']:
+                        raise ValueError('Потрібне прийняте рев’ю та доступ до робочої копії проєкту.')
+                    integrate(ctx.agent,task_id)
+                else:
+                    store.record_review(task_id,accepted=action=='accept',rework=action=='rework')
+                return task_id
             if action == 'cancel':
                 status = store.task(task_id)['status']
                 if status in ('queued','retry_wait','starting','running','testing'):
@@ -427,7 +446,7 @@ class Dashboard:
                 'stages':store.run_stages(run['id']),
                 'local_scheduler':bool(agent and agent._thread and agent._thread.is_alive())}
 
-    def task_detail(self, task_id, project=None):
+    def task_detail(self, task_id, project=None, *, include_diff=False):
         ctx = self.ctx(project)
         task = ctx.store.task(task_id)
         task['last_event'] = ctx.store.logs(task_id,limit=1)
@@ -435,6 +454,7 @@ class Dashboard:
         task['recovery']['attempts'] = task['attempts']
         task['acceptance'] = json.loads(task['acceptance_json'] or '{}')
         task['project'] = str(ctx.root)
+        task['integration_available'] = ctx.agent is not None
         task['changes'] = None
         root = self.task_worktree(task,ctx.agent)
         task['worktree_available'] = root is not None
@@ -453,6 +473,10 @@ class Dashboard:
                         changes.extend('?? '+name for name in untracked.stdout.splitlines())
                 task['changes'] = changes[:100]
                 task['changed_count'] = len(changes)
+            if include_diff and base and re.fullmatch('[a-f0-9]{40,64}',base):
+                diff, _, _ = worktree_diff(root, base)
+                task['diff'] = diff[:100_000]
+                task['diff_truncated'] = len(diff) > 100_000
         return task
 
     def task_worktree(self, task, agent=None):
@@ -743,7 +767,7 @@ def handler(dashboard: Dashboard):
                             rows = [row for row in rows if row['id'] in ids][offset:offset+limit]
                         self.json(200,store.annotate(rows,dashboard.max_attempts(ctx)))
                     elif url.path == '/api/task':
-                        self.json(200,dashboard.task_detail(value('id'),project))
+                        self.json(200,dashboard.task_detail(value('id'),project,include_diff=value('diff')=='1'))
                     elif url.path == '/api/coordinator-usage':
                         self.json(200,store.coordinator_analytics(run_id))
                     elif url.path == '/api/overview':
@@ -835,9 +859,10 @@ def handler(dashboard: Dashboard):
                         self.json(200,COORDINATORS['claude'].discover_models(key))
                         return
                     elif self.path == '/api/openrouter/launch':
-                        dashboard.launch_openrouter_chat(data.get('project'),self.server.server_port)
+                        dashboard.launch_openrouter_chat(data.get('project'),self.server.server_port,data.get('model'))
                     elif self.path == '/api/task/open':
-                        root = dashboard.task_worktree(dashboard.agent.store.task(data.get('id'))) if dashboard.agent else None
+                        ctx = dashboard.ctx(data.get('project'))
+                        root = dashboard.task_worktree(ctx.store.task(data.get('id')),ctx.agent) if ctx.agent else None
                         if not root or os.name != 'nt':
                             raise ValueError('Worktree недоступний.')
                         os.startfile(str(root))

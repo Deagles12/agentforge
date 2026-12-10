@@ -1,4 +1,4 @@
-import {$, date, details, element, num} from './api.js';
+import {$, cost, date, details, element, num} from './api.js';
 import {attemptText, lifecycle, paintState, stateLabel, tickCountdowns} from './tasks.js';
 import {icon, setIconText, statusIcon} from './icons.js';
 import {runWorkers, topologyWorkers} from './topology.js';
@@ -65,7 +65,7 @@ function components() {
       h.workspace_error || (h.workspace_writable?'Читання і запис працюють':'Запис не перевірено'),
       'Перевір права запису до робочої папки.',checked],
     ['scheduler','◷','Планувальник',queue==='paused' && active(snapshot?.run?.state)?'warn':queue==='running' && workers?'good':'unknown',
-      queue==='paused'?'Чергу призупинено':workers?workers+' активних задач':'Немає активних задач',
+      queue==='paused'?'Чергу призупинено':workers?workers+' активних завдань':'Немає активних завдань',
       'Перевір стан черги та останні події в консолі.',current],
     ['sse','↔','SSE',stream==='online'?'good':stream==='connecting'?'unknown':'warn',
       stream==='online'?'Потік подій підключено':stream==='connecting'?'Підключення…':'Перепідключення · резервні запити',
@@ -133,21 +133,13 @@ export function setOverviewStream(value) {
 }
 function createTopology() {
   const root = element('div',null,'topology');
-  const lead = element('button',null,'topology-node coordinator');
-  lead.type = 'button';
-  lead.dataset.nodeKey = 'coordinator';
-  const leadKind = setIconText(element('span',null,'topology-node-eyebrow'),'coordinator','Координатор');
-  const leadName = element('strong');
-  const leadModel = element('small');
-  const leadState = element('span');
-  lead.append(leadKind,leadName,leadState,leadModel);
   const workers = element('div',null,'topology-workers');
   workers.setAttribute('role','list');
   workers.setAttribute('aria-label','Воркери');
   const empty = element('p','Ще немає виконань воркерів.','worker-empty');
-  root.append(lead,workers,empty);
+  root.append(workers,empty);
   $('swarm').replaceChildren(root);
-  return {root,lead,leadName,leadModel,leadState,workers,empty,nodes:new Map()};
+  return {workers,empty,nodes:new Map()};
 }
 const put = (node,value) => { if (node.textContent !== value) node.textContent = value; };
 function workerBranch(key) {
@@ -169,19 +161,8 @@ function workerBranch(key) {
   return {branch,node,title,state,task,detail,time,tokens,metrics};
 }
 let topology;
-function renderWorkers(workers,run,openAgent,openSession) {
+function renderWorkers(workers,run,openAgent) {
   const graph = topology ||= createTopology();
-  const coordinator = run.id ? run.coordinator : $('default-coordinator').value;
-  const tone = run.state === 'running' ? 'good' : run.state === 'failed' ? 'bad'
-    : ['starting','stopping'].includes(run.state) ? 'warn' : 'unknown';
-  graph.lead.dataset.tone = tone;
-  graph.lead.onclick = openSession;
-  graph.lead.disabled = !run.id;
-  put(graph.leadName,coordinatorName(coordinator));
-  setIconText(graph.leadState,statusIcon(run.state),run.id ? stateLabel(run.state) : 'Немає вебсесії');
-  put(graph.leadModel,run.model || '');
-  graph.leadModel.hidden = !run.model;
-  graph.lead.hidden = !run.id;
   graph.workers.hidden = !workers.length;
   graph.empty.hidden = !!workers.length;
   const keys = new Set();
@@ -192,12 +173,12 @@ function renderWorkers(workers,run,openAgent,openSession) {
     if (!graph.nodes.has(key)) graph.nodes.set(key,workerBranch(key));
     const row = graph.nodes.get(key);
     const {node,state,branch} = row;
-    setIconText(row.title,'worker',modelName(worker.model) || 'Воркер '+worker.id);
+    setIconText(row.title,'worker','Воркер '+(index+1)+(worker.model ? ' · '+modelName(worker.model) : ''));
     node.dataset.tone = lifecycle(worker).tone;
     node.onclick = () => openAgent(worker.id);
     paintState(state,worker);
     put(row.task,worker.title || '');
-    const detail = [attemptText(worker),worker.error_category,worker.fallback_reason].filter(Boolean).join(' · ');
+    const detail = [attemptText(worker),worker.error_category,worker.fallback_reason,worker.run_id && worker.run_id!==run.id ? 'Інша сесія' : null,worker.last_action,worker.status==='completed' ? stateLabel(worker.validation_status) : ''].filter(Boolean).join(' · ');
     put(row.detail,detail);
     node.title = worker.error || worker.last_action || worker.title || row.title.textContent;
     put(row.time,worker.ended_at != null || active(worker.status) ? duration(worker.started_at,worker.ended_at) : '—');
@@ -228,7 +209,7 @@ function session(run,workers) {
   const running = workers.filter(worker=>active(worker.status)).length;
   const retrying = stages?.retry_wait ?? workers.filter(worker=>worker.status === 'retry_wait').length;
   const exhausted = Math.max(stages?.recovery_exhausted || 0,workers.filter(worker=>worker.status === 'recovery_exhausted').length);
-  const signature = JSON.stringify([run.id,run.prompt,run.started_at,run.state,run.coordinator,run.model,run.error,running,retrying,exhausted,stages]);
+  const signature = JSON.stringify([run.id,run.prompt,run.started_at,run.state,run.coordinator,run.model,run.error,running,retrying,exhausted,stages,run.usage]);
   if (signature === sessionSignature) return;
   sessionSignature = signature;
   const evidence = [
@@ -239,32 +220,46 @@ function session(run,workers) {
     ['Рев’ю',stages?.reviewed>0],['Інтеграція',stages?.integrated>0],
   ];
   const last = evidence.reduce((step,[label,seen])=>seen?label:step,stateLabel(run.state));
-  const prompt = element('p',run.prompt || 'Промпт недоступний','session-prompt');
-  prompt.title = run.prompt || '';
+  const summary = $('session-summary');
+  let prompt = summary.querySelector('details.session-prompt');
+  if (!prompt || prompt.dataset.run!==run.id) {
+    prompt = element('details',null,'session-prompt');
+    prompt.dataset.run = run.id;
+    prompt.append(element('summary',run.prompt?.replace(/\s+/g,' ').slice(0,110) || 'Промпт недоступний'),element('pre',run.prompt));
+    summary.replaceChildren(prompt,element('div'));
+  }
   const recovery = element('div',null,'session-retry-summary');
   const waiting = element('span','Очікують повтору: '+retrying);
   waiting.dataset.tone = retrying ? 'warn' : 'unknown';
   const depleted = element('span','Вичерпано спроби: '+exhausted);
   depleted.dataset.tone = exhausted ? 'exhausted' : 'unknown';
-  recovery.append(waiting,depleted);
+  if (retrying) recovery.append(waiting);
+  if (exhausted) recovery.append(depleted);
   const reason = run.error ? element('p',run.error,'session-error') : null;
   if (reason) reason.dataset.tone = 'bad';
-  $('session-summary').replaceChildren(prompt,details([
+  summary.lastElementChild.replaceChildren(details([
     ['Координатор',[coordinatorName(run.coordinator),run.model].filter(Boolean).join(' · ')],
     ['Поточний етап',last],['Початок',date(run.started_at)],
     ['Воркери в роботі',num(running)],
-    ['Завершені задачі',num(stages?.completed)+' / '+num(stages?.tasks)],
-    ['Тести',stages?stages.tests_passed+' пройшло · '+stages.tests_failed+' збоїв':'—'],
-  ]),recovery,...(reason?[reason]:[]));
+    ['Завершені завдання',num(stages?.completed)+' / '+num(stages?.tasks)],
+    ['Токени (вхід / вихід)',tokenText(run.usage)],['Кеш / вартість',num(run.usage?.cached_input_tokens)+' / '+cost(run.usage?.cost_usd)],
+    ['Тести',stages?.tests_passed != null ? stages.tests_passed+' пройшло · '+stages.tests_failed+' збоїв':'—'],
+  ]),...(retrying || exhausted ? [recovery] : []),...(reason?[reason]:[]));
 
 }
-export function renderOverviewStatus(value,{openAgent,openSession}) {
+export function renderOverviewStatus(value,{openAgent}) {
   snapshot = value;
   observedAt = Date.now()/1000;
   const run = value.run;
+  const slots = value.max_workers;
+  display('metric-workers',num(value.active)+' / '+num(slots));
+  display('metric-tasks',num(value.stages?.completed)+' / '+num(value.stages?.tasks));
+  const alerts = [value.counts?.blocked && value.counts.blocked+' заблоковано',value.counts?.failed && value.counts.failed+' помилок',value.stages?.retry_wait && value.stages.retry_wait+' очікують повтору'].filter(Boolean);
+  $('metric-alert').hidden = !alerts.length;
+  display('metric-alert',alerts.join(' · '));
   setIconText($('run-state'),statusIcon(run.state),run.id ? stateLabel(run.state) : 'Без активної сесії');
   $('run-state').dataset.tone = run.state === 'failed' ? 'bad' : active(run.state) || run.state === 'completed' ? 'good' : 'unknown';
-  renderWorkers(topologyWorkers(value),run,openAgent,openSession);
+  renderWorkers(topologyWorkers(value),run,openAgent);
   session(run,runWorkers(value));
   renderHealth();
   tickOverview();
@@ -272,11 +267,11 @@ export function renderOverviewStatus(value,{openAgent,openSession}) {
 export function tickOverview() {
   tickCountdowns();
   for (const node of document.querySelectorAll('#swarm [data-since]')) {
-    node.textContent = duration(Number(node.dataset.since));
+    put(node,duration(Number(node.dataset.since)));
   }
 }
 export function updateMcpHealth(rows) {
-  const mcp = rows.findLast(row=>row.source==='mcp' && row.run_id===snapshot?.run?.id);
+  const mcp = [...rows].reverse().find(row=>row.source==='mcp' && row.run_id===snapshot?.run?.id);
   if (recentMcp?.id !== mcp?.id) {
     recentMcp = mcp;
     renderHealth();

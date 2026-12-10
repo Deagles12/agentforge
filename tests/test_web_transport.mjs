@@ -54,6 +54,7 @@ test('console catches up after a hidden burst in one frame and then keeps visibl
   get('follow').checked = true;
   globalThis.document = {
     hidden: false,
+    addEventListener() {},
     getElementById: get,
     querySelector: () => null,
     querySelectorAll: () => [],
@@ -98,4 +99,15 @@ test('console catches up after a hidden burst in one frame and then keeps visibl
   assert.equal(list.children.length, 500);
   assert.equal(list.children[0], retained);
   assert.match(list.children.at(-1).textContent, /line-2504$/);
+  send(2504); // Overlapping SSE replay must not create another row.
+  assert.equal(frames.length, 0);
+  get('follow').checked = false;
+  send(2505);
+  assert.equal(frames.length, 0);
+  assert.match(get('unread').textContent, /1 нових/);
+  assert.match(list.children.at(-1).textContent, /line-2504$/);
+  get('unread').onclick();
+  frames.shift()();
+  assert.equal(list.children.length, 500);
+  assert.match(list.children.at(-1).textContent, /line-2505$/);
 });

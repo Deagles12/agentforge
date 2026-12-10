@@ -52,10 +52,10 @@ class DashboardLayoutTests(unittest.TestCase):
 
     def test_primary_navigation_has_exactly_three_sections(self):
         self.assertEqual(self.layout.pages, ["overview", "execution", "settings"])
-        self.assertEqual(self.layout.execution_pages, ["tasks", "agents", "console", "history"])
+        self.assertEqual(self.layout.execution_pages, [])
         for name in ("tasks", "agents", "console", "history"):
             self.assertIn(name, self.layout.ids)
-        for name in ("usage", "overview-charts", "secondary-charts", "overview-metrics"):
+        for name in ("usage", "overview-charts", "secondary-charts", "execution-menu"):
             self.assertNotIn(name, self.layout.ids)
         app = (ASSETS / "js" / "app.js").read_text(encoding="utf8")
         for request in ("loadOverview(", "api('usage", "api('coordinator-usage"):
@@ -76,23 +76,20 @@ class DashboardLayoutTests(unittest.TestCase):
         self.assertLess(keys.index('prompt'), keys.index('default-coordinator'))
         self.assertLess(keys.index('start'), keys.index('swarm-config'))
 
-    def test_launch_configuration_does_not_use_disclosures_or_dropdowns(self):
+    def test_worker_configuration_is_inline_and_execution_details_use_dialogs(self):
         self.assertEqual(self.layout.ids['swarm-config'][0], 'section')
-        self.assertIn('hidden', self.layout.attrs['default-coordinator'])
-        for name, (tag, parents) in self.layout.ids.items():
-            if 'swarm-config' in parents:
-                self.assertNotEqual(tag, 'details')
-                if tag == 'select':
-                    self.assertIn('hidden', self.layout.attrs[name])
-        app = (ASSETS / 'js' / 'app.js').read_text(encoding='utf8')
-        self.assertNotIn("element('details')", app)
-        self.assertIn('updateModelPicker(select,', app)
-
+        self.assertIn('launch-board', self.layout.ids['swarm-config'][1])
+        self.assertEqual(self.layout.attrs['worker-jump']['aria-controls'], 'swarm-config')
+        for name in ('agent-inspector', 'history'):
+            self.assertEqual(self.layout.ids[name][0], 'dialog')
+        self.assertEqual(self.layout.ids['swarm-profile'][0], 'select')
+        self.assertIn('profile-editor', self.layout.ids['profile-name'][1])
+        self.assertIn('updateModelPicker(select,', (ASSETS / 'js' / 'app.js').read_text(encoding='utf8'))
 
     def test_launch_controls_live_with_prompt_and_settings_remain_separate(self):
         for name in ('provider-choices','effort-choices','mode-choices','codex-model','claude-model'):
             self.assertIn('compose', self.layout.ids[name][1])
-        for name in ('worker-model-slots','profile-choices'):
+        for name in ('worker-model-slots','swarm-profile'):
             self.assertIn('swarm-config', self.layout.ids[name][1])
         for name in ('console','tasks'):
             self.assertIn('desk', self.layout.ids[name][1])

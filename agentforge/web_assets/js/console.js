@@ -4,6 +4,8 @@ import {$, action, api, element, projectQuery, streamTicket} from './api.js';
 let rows = [];
 let last = 0;
 let oldest;
+let archive = null;
+let unread = 0;
 let connection;
 let fallback;
 let refreshing = false;
@@ -16,10 +18,10 @@ let additions = [];
 let removals = [];
 const nodes = new Map();
 const maxRows = 500;
-const historyLimit = 5000;
+
 const list = $('events');
 
-const notableTypes = new Set(['run.starting','run.running','run.completed','run.cancelled','run.failed','run.interrupted','task.changed','task.integrated']);
+const notableTypes = new Set(['run.starting','run.running','run.completed','run.cancelled','run.failed','run.interrupted','task.changed','task.integrated','usage.snapshot']);
 const dashboardRows = new Map();
 const lastMcpRows = new Map();
 export const isDashboardEvent = row => notableTypes.has(row.type) || row.message === 'Task queued' || ['error','warning','warn'].includes(row.level);
@@ -32,15 +34,12 @@ function remember(map,key,row) {
 
 function text(row) {
   const time = new Date(row.at * 1000).toLocaleTimeString('uk-UA');
-  return time + ' [' + row.source.toUpperCase() + '] ' +
+  return time + ' [' + row.source.toUpperCase() + ' · ' + row.level + '] ' +
     (row.task_id ? row.task_id + ' ' : '') + row.message;
 }
-function matches(row) {
-  const source = $('source').value;
-  const task = $('event-task').value.trim().toLowerCase();
-  const session = $('event-session').value.trim().toLowerCase();
-  const search = $('event-search').value.trim().toLowerCase();
-  return (!source || source === row.source || source === row.level) &&
+const localFilters = () => ['source','event-task','event-session','event-search'].map(id=>$(id).value.trim().toLowerCase());
+function matches(row, [source,task,session,search] = localFilters()) {
+  return (!source || source === row.source || source === row.level || (source==='warning' && row.level==='warn')) &&
     (!task || row.task_id?.toLowerCase().includes(task)) &&
     (!session || row.run_id?.toLowerCase().includes(session)) &&
     (!search || text(row).toLowerCase().includes(search));
@@ -65,7 +64,7 @@ function finishRender() {
 function render() {
   const fragment = document.createDocumentFragment();
   nodes.clear();
-  for (const row of filteredRows ?? rows) append(row, fragment);
+  for (const row of archive ?? filteredRows ?? rows) append(row, fragment);
   list.replaceChildren(fragment);
   needsRender = false;
   additions = [];
@@ -96,18 +95,18 @@ function flush() {
 }
 export function showConsole() {
   if (!frame && consoleVisible()) frame = requestAnimationFrame(flush);
-  if ($('event-model').value.trim() || $('event-attempt').value.trim()) queueNarrow();
+  if (consoleVisible()) showUnread();
+  if (consoleVisible() && $('follow').checked && ($('event-model').value.trim() || $('event-attempt').value.trim())) queueNarrow();
 }
 function queueNarrow() {
   if (narrowTimer || !consoleVisible()) return;
   narrowTimer = setTimeout(() => {
     narrowTimer = undefined;
-    if (consoleVisible()) narrow().catch(() => {});
+    if (consoleVisible() && $('follow').checked) narrow().catch(() => {});
   }, 500);
 }
 function trimRows() {
-  const limit = $('follow').checked ? maxRows : historyLimit;
-  return rows.length > limit ? rows.splice(0, rows.length - limit) : [];
+  return rows.length > maxRows ? rows.splice(0, rows.length - maxRows) : [];
 }
 function ingest(batch) {
   const fresh = [];
@@ -129,6 +128,11 @@ function ingest(batch) {
   if (!ordered) rows.sort((a, b) => a.id - b.id);
   const removed = trimRows();
   oldest = rows[0]?.id;
+  if (!$('follow').checked || archive) {
+    unread += inserted.filter(row=>matches(row)).length;
+    if (consoleVisible()) showUnread();
+    return fresh;
+  }
   if (!consoleVisible() || !ordered) {
     needsRender = true;
     additions = [];
@@ -139,18 +143,19 @@ function ingest(batch) {
     removals.push(...removed.filter(row => nodes.has(row.id)));
   }
   showConsole();
-  return true;
+  return fresh;
 }
 export async function connectEvents(onUpdate, onConnection) {
   const initial = await api('events?limit=100').catch(() => []);
   ingest(initial);
   showConsole();
   const refresh = async () => {
-    if (refreshing) return;
+    if (refreshing || document.hidden) return;
     refreshing = true;
     try {
       const batch = await api('events?after=' + last + '&limit=200');
-      if (ingest(batch)) onUpdate();
+      const fresh = ingest(batch);
+      if (fresh) onUpdate(fresh);
     } catch {}
     finally { refreshing = false; }
   };
@@ -163,7 +168,8 @@ export async function connectEvents(onUpdate, onConnection) {
     connection = new EventSource('/api/stream?' + query);
     connection.onmessage = event => {
       try {
-        if (ingest([JSON.parse(event.data)])) onUpdate();
+        const fresh = ingest([JSON.parse(event.data)]);
+        if (fresh) onUpdate(fresh);
       } catch { /* Ignore an invalid frame; the next valid message still updates state. */ }
     };
     connection.onopen = () => {
@@ -215,7 +221,7 @@ export function filterEvents(task) {
 async function narrow() {
   const revision = ++filterRevision;
   const model = $('event-model').value.trim(), attempt = $('event-attempt').value.trim();
-  if (!model && !attempt) { filteredRows = null; render(); return; }
+  if (!model && !attempt) { filteredRows = null; needsRender = true; showConsole(); return; }
   const query = new URLSearchParams({limit:200, model, attempt});
   for (const [key, value] of [...query]) if (!value) query.delete(key);
   const found = await api('events?' + query);
@@ -227,33 +233,106 @@ async function narrow() {
   needsRender = true;
   if (consoleVisible() && !frame) frame = requestAnimationFrame(flush);
 }
-for (const id of ['source','event-task','event-session','event-search','follow']) $(id).addEventListener('input', () => {
-  if (id === 'follow') { trimRows(); oldest = rows[0]?.id; }
+function showUnread() {
+  const button = $('unread');
+  const hidden = $('follow').checked && !archive;
+  if (button.hidden !== hidden) button.hidden = hidden;
+  const label = unread ? unread+' нових · До кінця' : 'До кінця';
+  if (button.textContent !== label) button.textContent = label;
+}
+function resetWindow() {
+  archive = null;
+  unread = 0;
   needsRender = true;
   showConsole();
-});
-for (const id of ['event-model','event-attempt']) $(id).addEventListener('input', action(narrow));
-$('older').onclick = action(async () => {
-  if (!oldest || rows.length >= historyLimit) return;
+}
+list.addEventListener('scroll', () => {
+  if (!$('follow').checked || list.scrollHeight-list.scrollTop-list.clientHeight < 24) return;
   $('follow').checked = false;
-  const before = oldest;
-  const older = await api('events?before=' + before + '&limit=100');
-  if (!older.length || oldest !== before || rows.length >= historyLimit) return;
-  const scroll = list.scrollHeight - list.scrollTop;
-  rows = [...older.slice(-Math.max(1,historyLimit - rows.length)),...rows];
-  oldest = rows[0].id;
-  $('follow').checked = false;
-  render();
-  list.scrollTop = Math.max(0,list.scrollHeight - scroll);
+  showUnread();
 });
-const visibleText = () => (filteredRows ?? rows).filter(matches).map(text).join('\n');
-$('copy').onclick = action(() => navigator.clipboard.writeText(visibleText()));
-$('export').onclick = () => {
-  const url = URL.createObjectURL(new Blob([visibleText()], {type:'text/plain;charset=utf-8'}));
-  const link = element('a');
-  link.href = url;
-  link.download = 'agentforge-console.txt';
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+$('unread').onclick = () => {
+  $('follow').checked = true;
+  resetWindow();
 };
-$('fullscreen').onclick = action(() => document.fullscreenElement ? document.exitFullscreen() : $('console').requestFullscreen());
+for (const id of ['source','event-task','event-session','event-search','follow']) $(id).addEventListener('input', resetWindow);
+for (const id of ['event-model','event-attempt']) $(id).addEventListener('input', action(async () => { resetWindow(); await narrow(); }));
+function eventQuery(params) {
+  const query = new URLSearchParams(params);
+  for (const field of ['model','attempt']) {
+    const value = $('event-'+field).value.trim();
+    if (value) query.set(field,value);
+  }
+  return 'events?'+query;
+}
+$('older').onclick = action(async () => {
+  const button = $('older');
+  if (button.disabled) return;
+  const before = (archive ?? filteredRows ?? rows)[0]?.id ?? oldest;
+  if (!before) return;
+  const signature = ['source','event-task','event-session','event-search','event-model','event-attempt'].map(key=>$(key).value).join('\0');
+  button.disabled = true;
+  try {
+    const older = await api(eventQuery({before,limit:150}));
+    if (signature !== ['source','event-task','event-session','event-search','event-model','event-attempt'].map(key=>$(key).value).join('\0')) return;
+    if (!older.length) { button.title = 'Старіших подій немає'; return; }
+    $('follow').checked = false;
+    archive = older;
+    render();
+    showUnread();
+    list.scrollTop = 0;
+  } finally { button.disabled = false; }
+});
+const visibleText = () => (archive ?? filteredRows ?? rows).filter(row=>matches(row)).map(text).join('\n');
+$('copy').onclick = action(() => navigator.clipboard.writeText(visibleText()));
+$('export').onclick = action(async () => {
+  const button = $('export');
+  button.disabled = true;
+  try {
+    const query = eventQuery({limit:200});
+    const filters = localFilters();
+    const through = last;
+    const chunks = [];
+    let before = through ? through+1 : undefined;
+    while (true) {
+      const page = await api(query+(before ? '&before='+before : ''));
+      if (!page.length) break;
+      chunks.unshift(page.filter(row=>matches(row,filters)).map(text).join('\n'));
+      if (page.length < 200) break;
+      const next = page[0].id;
+      if (before && next>=before) break;
+      before = next;
+    }
+    const url = URL.createObjectURL(new Blob([chunks.filter(Boolean).join('\n') || visibleText()], {type:'text/plain;charset=utf-8'}));
+    const link = element('a');
+    link.href = url;
+    link.download = 'agentforge-console.txt';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } finally { button.disabled = false; }
+});
+const consolePanel = $('console');
+const fullScreen = $('fullscreen');
+function updateFullscreen() {
+  const expanded = Boolean(document.fullscreenElement===consolePanel || consolePanel.dataset.expanded);
+  const label = expanded ? 'Вийти з повноекранного режиму' : 'На весь екран';
+  fullScreen.setAttribute('aria-label',label);
+  fullScreen.setAttribute('aria-pressed',String(expanded));
+  fullScreen.dataset.tooltip = label;
+}
+fullScreen.onclick = action(async () => {
+  if (document.fullscreenElement===consolePanel) await document.exitFullscreen();
+  else if (consolePanel.dataset.expanded) delete consolePanel.dataset.expanded;
+  else {
+    try { await consolePanel.requestFullscreen(); }
+    catch { consolePanel.dataset.expanded = 'true'; }
+  }
+  updateFullscreen();
+});
+consolePanel.addEventListener('keydown', event => {
+  if (event.key!=='Escape' || !consolePanel.dataset.expanded) return;
+  delete consolePanel.dataset.expanded;
+  updateFullscreen();
+  fullScreen.focus();
+});
+document.addEventListener('fullscreenchange',updateFullscreen);

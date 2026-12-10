@@ -314,6 +314,28 @@ class StreamTests(MonitoringBase):
 class ConfigureTests(MonitoringBase):
     base = dict(max_workers=2, retries=1, allowed_models=[])
 
+    def test_setup_returns_effective_recovery_limit_and_harness_choices(self):
+        self.dashboard.agent.settings = Settings(retries=1, recovery={'max_attempts': 7},
+                                                 worker_harnesses=('openrouter-direct',))
+        code, setup = self.get('/api/setup')
+        self.assertEqual(code, 200)
+        self.assertEqual((setup['retries'],setup['recovery_max_attempts']), (1,7))
+        self.assertEqual(setup['worker_harnesses'], ['openrouter-direct'])
+        self.assertIn('opencode', setup['available_harnesses'])
+
+    def test_review_and_integration_require_a_completed_task(self):
+        store = self.dashboard.agent.store
+        task_id = store.add_task('Fixture', 'Fixture')
+        self.assertEqual(self.post('/api/task/action', {'id':task_id,'action':'accept'})[0], 400)
+        with store.connect() as db:
+            db.execute("UPDATE tasks SET status='completed' WHERE id=?", (task_id,))
+        self.assertEqual(self.post('/api/task/action', {'id':task_id,'action':'integrate'})[0], 400)
+        self.assertEqual(self.post('/api/task/action', {'id':task_id,'action':'accept'})[0], 200)
+        self.assertIsNone(store.task(task_id)['integrated_at'])
+        self.assertEqual(self.post('/api/task/action', {'id':task_id,'action':'integrate'})[0], 200)
+        self.assertIsNotNone(store.task(task_id)['integrated_at'])
+        self.assertEqual(self.post('/api/task/action', {'id':task_id,'action':'rework'})[0], 400)
+
     def test_omitted_fields_are_preserved_and_present_ones_saved(self):
         file = self.root / '.agentforge' / 'settings.json'
         Settings(worker_harnesses=('openrouter-direct',), openai_base_url='http://127.0.0.1:1/v1',

@@ -67,9 +67,9 @@ Open the dashboard at **[http://127.0.0.1:8766](http://127.0.0.1:8766/)**.
 ### 2. Configure your swarm
 
 1. Open **Settings** and save your OpenRouter API key. On Windows, the key is stored in Credential Manager.
-2. At the top of **Overview**, select a coordinator provider and model in **Swarm configuration**.
+2. On **Overview**, select a coordinator and model in the task composer. Open the worker summary to edit slots and profiles.
 3. Choose one to five worker slots, then select a free model for each slot or use automatic routing.
-4. Select the orchestration mode and apply your configuration.
+4. Select the orchestration mode and save your defaults. Use **Execution** to browse tasks and logs side by side, and open session history from its header.
 
 Use the saved worker consent setting only for source code you are authorized to share with OpenRouter. Native sessions also require project-specific consent.
 
