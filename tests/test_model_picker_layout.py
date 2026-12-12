@@ -25,6 +25,8 @@ class ModelLayout(unittest.TestCase):
         self.assertIn("new Option('Автовибір', '')", src)
         self.assertIn("compactModelPicker(select,'Модель воркера '+(index+1))", src)
         self.assertNotIn("autoModel.type = 'button'", src)
+        self.assertIn("select.addEventListener('change',()=>refresh())", src)
+        self.assertIn("const shown = found.slice(0,40);", src)
         self.assertTrue("select.dispatchEvent(new Event('change',{bubbles:true}))" in src)
 
 if __name__ == '__main__':

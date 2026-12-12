@@ -124,12 +124,14 @@ function compactModelPicker(select,label) {
       if (select.disabled) disclosure.open = false;
       summary.setAttribute('aria-disabled',String(select.disabled));
       updateModelPicker(select,label,{onChoose:()=>{
+        refresh();
         if (select.value==='__custom') disclosure.open = false;
         else close();
       }});
     };
     summary.onclick = event => { if (select.disabled) event.preventDefault(); };
     compactModelPickers.set(select,refresh);
+    select.addEventListener('change',()=>refresh());
   }
   refresh();
 }
@@ -329,10 +331,11 @@ function controls() {
   renderTopPanel();
   const sessionActive = Boolean(active() || status?.local_scheduler);
   $('session-toolbar').hidden = !sessionActive;
-  $('toolbar-state').textContent = active() ? stateLabel(status.run.state) : 'Локальна черга';
-  $('toolbar-state').dataset.tone = status?.queue==='paused' ? 'warn' : 'info';
-  if (status?.queue==='paused') $('toolbar-state').textContent += ' · Черга на паузі';
-  $('toolbar-model').textContent = active() ? [coordinatorName(status.run.coordinator),status.run.model].filter(Boolean).join(' · ') : '';
+  const toolbarState = (active() ? stateLabel(status.run.state) : 'Локальна черга') + (status?.queue==='paused' ? ' · Черга на паузі' : '');
+  if ($('toolbar-state').textContent !== toolbarState) $('toolbar-state').textContent = toolbarState;
+  $('toolbar-state').dataset.tone = status?.queue==='paused' || status?.run?.state==='stopping' ? 'warn' : 'info';
+  const toolbarModel = active() ? [coordinatorName(status.run.coordinator),status.run.model].filter(Boolean).join(' · ') : '';
+  if ($('toolbar-model').textContent !== toolbarModel) $('toolbar-model').textContent = toolbarModel;
   $('stop').hidden = !sessionActive;
   $('stop').disabled = pending || !connected || !(active() || status?.local_scheduler) || status?.run?.state === 'stopping';
   $('pause').disabled = pending || !connected || !(active() || status?.local_scheduler);
@@ -830,7 +833,8 @@ function renderWorkerCatalog() {
     const reserve = element('small',null,'worker-reserve');
     const updateDetails = () => {
       const row = rows.find(entry=>entry.id===select.value);
-      details.textContent = row ? row.id + (row.tools == null ? '' : row.tools ? ' · tools' : ' · без tools') :
+      details.title = row?.id || '';
+      details.textContent = row ? (row.tools === false ? 'Без підтримки tools' : '') :
         select.value ? 'Моделі немає в поточному каталозі' : '';
       details.dataset.tone = select.value && !row ? 'warn' : 'unknown';
       const id = workerFallbacks[index];

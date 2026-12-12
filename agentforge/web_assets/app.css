@@ -893,14 +893,22 @@ dialog.drawer::backdrop { background:#0008; }
 #swarm-config .worker-model-hint:empty { display:none; }
 #swarm-config .worker-model-hint { overflow-wrap:anywhere; }
 .model-select > summary .icon-label { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.model-select > summary { cursor:pointer; }
+.model-select > summary { display:flex; align-items:center; gap:6px; cursor:pointer; }
+.model-select > summary .icon-label { flex:1; min-width:0; }
+.model-select > summary::after { content:""; width:6px; height:6px; border:solid currentColor; border-width:0 1px 1px 0; transform:rotate(45deg); flex:none; margin:0 3px 3px auto; color:var(--muted); }
+.model-select[open] > summary::after { transform:rotate(225deg); margin-bottom:0; }
+#session-toolbar { position:sticky; top:var(--top); z-index:1; }
 #run-state[data-tone=info] { color:var(--info); }
 #main[data-view=tasks] #events { max-height:clamp(11rem,calc(100dvh - 280px),65rem); }
 @media(max-width:1020px) {
-  #main[data-view=overview],#main[data-view=overview]:has(#session-toolbar[hidden]) { grid-template-areas:"hello" "runbar" "notice" "launcher" "status" "workers" "native"; }
-  #main[data-view=overview].running,#main[data-view=overview].running:has(#session-toolbar[hidden]) { grid-template-areas:"hello" "runbar" "notice" "status" "launcher" "workers" "native"; }
+  #main[data-view=overview] { grid-template-areas:"hello" "runbar" "notice" "launcher" "status" "workers" "native"; }
+  #main[data-view=overview].running { grid-template-areas:"hello" "runbar" "notice" "status" "launcher" "workers" "native"; }
+  #main[data-view=overview]:has(#session-toolbar[hidden]) { grid-template-areas:"hello" "notice" "launcher" "status" "workers" "native"; }
+  #main[data-view=overview].running:has(#session-toolbar[hidden]) { grid-template-areas:"hello" "notice" "status" "launcher" "workers" "native"; }
 }
 @media(max-width:640px) {
   .launch-options { grid-template-columns:minmax(0,1fr); }
   #session-toolbar .session-toolbar-actions { margin-inline-start:0; }
 }
+
+@media(max-width:600px) { #session-toolbar { position:static; } }
