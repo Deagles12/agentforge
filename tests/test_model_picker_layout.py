@@ -20,10 +20,11 @@ class ModelLayout(unittest.TestCase):
             self.assertNotIn('hidden', a)
             self.assertTrue(a.get('aria-labelledby'))
 
-    def test_worker_model_picker_has_separate_auto_and_manual_actions(self):
+    def test_worker_model_picker_combines_auto_and_manual_in_one_control(self):
         src = Path('agentforge/web_assets/js/app.js').read_text(encoding='utf-8')
-        self.assertTrue("autoModel.type = 'button'" in src)
-        self.assertTrue("manualModel.setAttribute('aria-expanded',String(open))" in src)
+        self.assertIn("new Option('Автовибір', '')", src)
+        self.assertIn("compactModelPicker(select,'Модель воркера '+(index+1))", src)
+        self.assertNotIn("autoModel.type = 'button'", src)
         self.assertTrue("select.dispatchEvent(new Event('change',{bubbles:true}))" in src)
 
 if __name__ == '__main__':

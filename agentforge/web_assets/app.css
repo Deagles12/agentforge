@@ -866,3 +866,41 @@ dialog.drawer::backdrop { background:#0008; }
   #swarm-config .catalog-model .worker-controls { grid-column:1/-1; grid-row:2; }
   #swarm-config .catalog-model .worker-icon-actions { grid-column:2; }
 }
+
+/* Workspace refinement: persistent run controls and a compact team surface. */
+#session-toolbar { grid-column:1/-1; display:flex; align-items:center; justify-content:space-between; gap:8px 16px; flex-wrap:wrap; padding:8px 12px; border:1px solid var(--line); border-radius:var(--radius); background:var(--surface); min-width:0; }
+#session-toolbar .session-toolbar-info { display:flex; align-items:center; gap:6px 12px; flex-wrap:wrap; min-width:0; }
+#toolbar-state { font-size:13px; font-weight:650; }
+#toolbar-model,#toolbar-time { font-size:12px; color:var(--muted); overflow-wrap:anywhere; }
+#session-toolbar .session-toolbar-actions { margin-inline-start:auto; }
+#session-toolbar #stop { display:inline-flex; align-items:center; gap:6px; }
+#main[data-view=overview] #session-toolbar { grid-area:runbar; }
+#main[data-view=overview] { grid-template-areas:"hello hello" "runbar runbar" "notice notice" "launcher status" "workers workers" "native native"; }
+#main[data-view=overview].running { grid-template-areas:"hello hello" "runbar runbar" "notice notice" "status launcher" "workers launcher" "native native"; }
+#main[data-view=overview]:has(#session-toolbar[hidden]) { grid-template-areas:"hello hello" "notice notice" "launcher status" "workers workers" "native native"; }
+#main[data-view=overview].running:has(#session-toolbar[hidden]) { grid-template-areas:"hello hello" "notice notice" "status launcher" "workers launcher" "native native"; }
+#launch-board #compose { border:0; }
+#launch-board #compose #prompt { min-height:104px; line-height:1.55; padding:10px 12px; }
+.launch-options { grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px 12px; }
+.launch-options .quick-provider { grid-template-columns:minmax(0,1fr); align-content:start; }
+.launch-options .quick-provider:first-child { grid-column:1/-1; }
+#launch-board .coordinator-settings .model-control { grid-template-columns:minmax(0,1fr); }
+#launch-board .coordinator-settings .model-control .model-select { width:100%; }
+#swarm-config { background:transparent; border:0; border-top:1px solid var(--line); border-radius:0; padding:12px 0 0; margin-top:4px; gap:8px; }
+#swarm-config .catalog-model { background:transparent; border:0; border-bottom:1px solid var(--line); border-radius:0; padding:6px 0; }
+#swarm-config .catalog-model .model-select { width:100%; }
+#swarm-config .catalog-model:has(.model-select[open]) .worker-controls { grid-column:1/-1; grid-row:2; }
+#swarm-config .worker-model-hint:empty { display:none; }
+#swarm-config .worker-model-hint { overflow-wrap:anywhere; }
+.model-select > summary .icon-label { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.model-select > summary { cursor:pointer; }
+#run-state[data-tone=info] { color:var(--info); }
+#main[data-view=tasks] #events { max-height:clamp(11rem,calc(100dvh - 280px),65rem); }
+@media(max-width:1020px) {
+  #main[data-view=overview],#main[data-view=overview]:has(#session-toolbar[hidden]) { grid-template-areas:"hello" "runbar" "notice" "launcher" "status" "workers" "native"; }
+  #main[data-view=overview].running,#main[data-view=overview].running:has(#session-toolbar[hidden]) { grid-template-areas:"hello" "runbar" "notice" "status" "launcher" "workers" "native"; }
+}
+@media(max-width:640px) {
+  .launch-options { grid-template-columns:minmax(0,1fr); }
+  #session-toolbar .session-toolbar-actions { margin-inline-start:0; }
+}
