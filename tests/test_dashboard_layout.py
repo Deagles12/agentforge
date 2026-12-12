@@ -85,6 +85,14 @@ class DashboardLayoutTests(unittest.TestCase):
         self.assertEqual(self.layout.ids['swarm-profile'][0], 'select')
         self.assertIn('profile-editor', self.layout.ids['profile-name'][1])
         self.assertIn('updateModelPicker(select,', (ASSETS / 'js' / 'app.js').read_text(encoding='utf8'))
+        self.assertNotIn('hidden', self.layout.attrs['swarm-config'])
+        self.assertNotIn('close-worker-config', self.layout.ids)
+
+    def test_run_controls_are_available_on_every_page(self):
+        for name in ('pause', 'stop', 'toolbar-state', 'toolbar-model', 'toolbar-time'):
+            self.assertIn('session-toolbar', self.layout.ids[name][1])
+            self.assertNotIn('launch-board', self.layout.ids[name][1])
+            self.assertNotIn('work-status', self.layout.ids[name][1])
 
     def test_launch_controls_live_with_prompt_and_settings_remain_separate(self):
         for name in ('provider-choices','effort-choices','mode-choices','codex-model','claude-model'):

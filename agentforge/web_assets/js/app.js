@@ -52,7 +52,7 @@ function updateModelPicker(select, label = 'Модель координатор�
     const query = search.value.trim().toLocaleLowerCase();
     const options = [...select.options].filter(o=>!o.disabled && (!allOptions || o.value));
     const found = options.filter(o=>[o.text,o.value].some(s=>s.toLocaleLowerCase().includes(query)));
-    const shown = allOptions ? found : query ? found.slice(0,8) : options;
+    const shown = found.slice(0,40);
     return {shown,total:found.length,query};
   }
   function choose(option) {
@@ -83,7 +83,7 @@ function updateModelPicker(select, label = 'Модель координатор�
       button.onclick = () => choose(option);
       return button;
     }));
-    note.textContent = allOptions && !total && !query ? 'Немає моделей. Онови каталог.' : query && !total ? 'Нічого не знайдено.' : query && total > shown.length ? 'Уточни пошук: '+total+' збігів.' : '';
+    note.textContent = allOptions && !total && !query ? 'Немає моделей. Онови каталог.' : query && !total ? 'Нічого не знайдено.' : total > shown.length ? 'Показано '+shown.length+' із '+total+'. Уточни пошук.' : '';
     note.hidden = !note.textContent;
   };
   search.oninput = sync;
@@ -119,17 +119,19 @@ function compactModelPicker(select,label) {
     });
     refresh = () => {
       const option = select.selectedOptions[0];
-      summary.textContent = option?.text || label;
+      setIconText(summary,option?.value ? 'model' : 'auto',option?.text || label);
       summary.title = option?.value || label;
       if (select.disabled) disclosure.open = false;
       summary.setAttribute('aria-disabled',String(select.disabled));
       updateModelPicker(select,label,{onChoose:()=>{
+        refresh();
         if (select.value==='__custom') disclosure.open = false;
         else close();
       }});
     };
     summary.onclick = event => { if (select.disabled) event.preventDefault(); };
     compactModelPickers.set(select,refresh);
+    select.addEventListener('change',()=>refresh());
   }
   refresh();
 }
@@ -327,7 +329,14 @@ function controls() {
   updateSummary();
   syncWorkAreas();
   renderTopPanel();
-  $('stop').hidden = !(active() || status?.local_scheduler);
+  const sessionActive = Boolean(active() || status?.local_scheduler);
+  $('session-toolbar').hidden = !sessionActive;
+  const toolbarState = (active() ? stateLabel(status.run.state) : 'Локальна черга') + (status?.queue==='paused' ? ' · Черга на паузі' : '');
+  if ($('toolbar-state').textContent !== toolbarState) $('toolbar-state').textContent = toolbarState;
+  $('toolbar-state').dataset.tone = status?.queue==='paused' || status?.run?.state==='stopping' ? 'warn' : 'info';
+  const toolbarModel = active() ? [coordinatorName(status.run.coordinator),status.run.model].filter(Boolean).join(' · ') : '';
+  if ($('toolbar-model').textContent !== toolbarModel) $('toolbar-model').textContent = toolbarModel;
+  $('stop').hidden = !sessionActive;
   $('stop').disabled = pending || !connected || !(active() || status?.local_scheduler) || status?.run?.state === 'stopping';
   $('pause').disabled = pending || !connected || !(active() || status?.local_scheduler);
   const paused = status?.queue === 'paused';
@@ -400,18 +409,10 @@ function route(next) {
 }
 for (const button of primaryNav) button.onclick = () => route(button.dataset.page);
 for (const button of document.querySelectorAll('[data-dismiss]')) button.onclick = () => button.closest('dialog').close();
-function showWorkerConfig(expanded, restoreFocus = false) {
-  $('swarm-config').hidden = !expanded;
-  $('worker-jump').setAttribute('aria-expanded',String(expanded));
-  if (expanded) action(()=>loadWorkerCatalog())();
-  else if (restoreFocus) $('worker-jump').focus();
-}
-$('worker-jump').onclick = () => showWorkerConfig($('swarm-config').hidden);
-$('close-worker-config').onclick = () => showWorkerConfig(false,true);
-$('swarm-config').onkeydown = event => {
-  if (event.key !== 'Escape' || event.defaultPrevented) return;
-  event.preventDefault();
-  showWorkerConfig(false,true);
+$('worker-jump').onclick = () => {
+  $('config-title').focus();
+  $('swarm-config').scrollIntoView({block:'nearest'});
+  action(()=>loadWorkerCatalog())();
 };
 let historyLoaded = false;
 $('execution-history').onclick = () => {
@@ -429,7 +430,7 @@ toggleNav(storage.get('agentforge.nav')!=='0');
 $('nav-toggle').onclick = () => toggleNav(!document.body.classList.contains('compact'));
 
 const separator = $('split');
-let width = Number(storage.get('agentforge.split')) || 44;
+let width = Number(storage.get('agentforge.split')) || 35;
 function resize(value) {
   width = Math.round(Math.min(75,Math.max(30,value)));
   $('desk').style.setProperty('--console-width',width+'%');
@@ -609,7 +610,7 @@ async function loadSetup(withDiagnostics = false) {
     workerHarnesses = [...(setup.worker_harnesses || [])];
   }
   showCoordinatorSettings();
-  if ($('default-coordinator').value==='openrouter') action(()=>loadWorkerCatalog())();
+  if (setup.key_saved || $('default-coordinator').value==='openrouter') action(()=>loadWorkerCatalog())();
   renderWorkerCatalog();
   renderProfiles();
   $('open-workspace').disabled = !setup.workspace_ready;
@@ -832,7 +833,8 @@ function renderWorkerCatalog() {
     const reserve = element('small',null,'worker-reserve');
     const updateDetails = () => {
       const row = rows.find(entry=>entry.id===select.value);
-      details.textContent = row ? row.id + (row.tools == null ? '' : row.tools ? ' · tools' : ' · без tools') :
+      details.title = row?.id || '';
+      details.textContent = row ? (row.tools === false ? 'Без підтримки tools' : '') :
         select.value ? 'Моделі немає в поточному каталозі' : '';
       details.dataset.tone = select.value && !row ? 'warn' : 'unknown';
       const id = workerFallbacks[index];
@@ -845,7 +847,6 @@ function renderWorkerCatalog() {
       updateDetails();
       syncCount();
       updateSummary();
-      syncModelActions();
     };
     updateDetails();
     const advanced = element('div',null,'worker-fields');
@@ -906,52 +907,10 @@ function renderWorkerCatalog() {
       (next.querySelector('.remove-worker:not(:disabled)') || $('add-worker')).focus();
     };
     const modelLabel = element('div',null,'model-control');
-    const modelChoices = element('div',null,'worker-model-actions');
-    const autoModel = setIconText(element('button'),'auto','Автовибір');
-    autoModel.type = 'button';
-    autoModel.title = 'Автовибір підбирає модель під завдання.';
-    const manualModel = element('button',null,'choose-worker-model');
-    manualModel.type = 'button';
-    const modelPanel = element('div',null,'worker-model-panel');
-    modelPanel.id = 'worker-model-picker-'+index;
-    modelPanel.hidden = true;
-    manualModel.setAttribute('aria-controls',modelPanel.id);
-    const syncModelActions = () => {
-      const modelName = select.value ? select.selectedOptions[0]?.text : '';
-      autoModel.setAttribute('aria-pressed',String(!select.value));
-      setIconText(manualModel,'model',modelName || 'Вибрати модель');
-      manualModel.dataset.selected = String(Boolean(select.value));
-      manualModel.setAttribute('aria-label',modelName ? 'Змінити модель: '+modelName : 'Вибрати модель воркера '+(index+1));
-      manualModel.title = modelName || '';
-    };
-    const showModels = (open,returnFocus = false) => {
-      modelPanel.hidden = !open;
-      manualModel.setAttribute('aria-expanded',String(open));
-      if (open) modelPanel.querySelector('input')?.focus();
-      else if (returnFocus) manualModel.focus();
-    };
-    autoModel.onclick = () => {
-      if (select.value) {
-        select.value = '';
-        select.dispatchEvent(new Event('change',{bubbles:true}));
-        updateModelPicker(select);
-      }
-      showModels(false);
-    };
-    manualModel.onclick = () => showModels(modelPanel.hidden);
-    modelPanel.onkeydown = event => {
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      event.stopPropagation();
-      showModels(false,true);
-    };
-    syncModelActions();
-    showModels(false);
-    modelChoices.append(autoModel,manualModel);
-    modelPanel.append(select);
-    modelLabel.append(modelChoices,modelPanel,details,reserve);
-    updateModelPicker(select,'Модель воркера '+(index+1),{allOptions:true,onChoose:()=>showModels(false,true)});
-    updateModelPicker(fallback,'Резерв воркера '+(index+1));
+    select.title = 'Автовибір підбирає модель під завдання.';
+    modelLabel.append(select,details,reserve);
+    compactModelPicker(select,'Модель воркера '+(index+1));
+    compactModelPicker(fallback,'Резерв воркера '+(index+1));
     field.className = 'worker-controls';
     field.append(modelLabel,advanced);
     const edit = iconAction(element('button'),'pencil','Додаткові параметри воркера '+(index+1));
@@ -1008,7 +967,7 @@ $('add-worker').onclick = () => {
   workerCount++;
   workerSelectionDirty = true;
   renderWorkerCatalog();
-  $('worker-model-slots').lastElementChild.querySelector('.choose-worker-model')?.focus();
+  $('worker-model-slots').lastElementChild.querySelector('.worker-controls .model-select > summary')?.focus();
 };
 $('catalog-reload').onclick=action(()=>loadWorkerCatalog(true));
 $('access-mode').onchange = () => { $('access-paths-label').hidden = $('access-mode').value!=='custom'; };
@@ -1141,10 +1100,11 @@ setInterval(() => {
   if (document.hidden) return;
   tickOverview();
   const run = status?.run;
-  if (!run?.started_at) { if ($('time').textContent !== '—') $('time').textContent='—'; return; }
+  if (!run?.started_at) { if ($('time').textContent !== '—') $('time').textContent='—'; $('toolbar-time').textContent=''; return; }
   const seconds = Math.max(0,Math.floor((run.ended_at || Date.now()/1000)-run.started_at));
   const elapsed = [Math.floor(seconds/3600),Math.floor(seconds/60)%60,seconds%60].map(n=>String(n).padStart(2,'0')).join(':');
   if ($('time').textContent !== elapsed) $('time').textContent=elapsed;
+  if ($('toolbar-time').textContent !== elapsed) $('toolbar-time').textContent=elapsed;
 },1000);
 
 historyRepeat(run=>{
