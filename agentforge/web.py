@@ -616,7 +616,7 @@ def handler(dashboard: Dashboard):
 
         def log_request(self, code='-', size='-'):
             path = self.path.partition('?')[0]
-            routes = {'projects','status','setup','diagnostics','stream','events','tasks','task','overview','usage','history','model-catalog',
+            routes = {'projects','status','setup','diagnostics','stream','events','tasks','task','overview','usage','history','model-catalog','metrics',
                       'coordinator-usage','runs','logs','run','run/stop','run/queue','key','settings',
                       'claude/account','claude/models','openrouter/launch','task/action','task/open','workspace/open','start','pause','stop'}
             trace('http.response',method=self.command if self.command in ('GET','POST') else 'other',
@@ -714,7 +714,7 @@ def handler(dashboard: Dashboard):
                     self.json(200,free_catalog(dashboard.agent.store.catalog_stats() if dashboard.agent else {}))
                 elif url.path == '/api/claude/account':
                     self.json(200,dashboard.claude_account())
-                elif url.path in {'/api/events','/api/stream','/api/runs','/api/history','/api/run','/api/tasks','/api/task','/api/usage','/api/overview','/api/coordinator-usage'}:
+                elif url.path in {'/api/events','/api/stream','/api/runs','/api/history','/api/run','/api/tasks','/api/task','/api/usage','/api/overview','/api/coordinator-usage','/api/metrics'}:
                     ctx = dashboard.ctx(project)
                     store = ctx.store
                     limit = min(200,max(1,int(value('limit',50))))
@@ -768,6 +768,15 @@ def handler(dashboard: Dashboard):
                         self.json(200,store.annotate(rows,dashboard.max_attempts(ctx)))
                     elif url.path == '/api/task':
                         self.json(200,dashboard.task_detail(value('id'),project,include_diff=value('diff')=='1'))
+                    elif url.path == '/api/metrics':
+                        from .outcome_metrics import MAX_HOURS, report
+                        try:
+                            hours = int(value('hours',24))
+                        except ValueError:
+                            raise BadQuery('Invalid metrics window') from None
+                        if not 1 <= hours <= MAX_HOURS or len(run_id or '') > 64:
+                            raise BadQuery('Invalid metrics filter')
+                        self.json(200,report(store,hours,run_id=run_id))
                     elif url.path == '/api/coordinator-usage':
                         self.json(200,store.coordinator_analytics(run_id))
                     elif url.path == '/api/overview':

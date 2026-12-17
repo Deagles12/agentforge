@@ -9,6 +9,7 @@ from pathlib import Path
 from contextlib import contextmanager
 
 from .validation import STATES
+from .outcome_metrics import initialize as initialize_outcome_metrics
 
 
 TERMINAL = {'completed','failed','validation_failed','cancelled','blocked','recovery_exhausted'}
@@ -112,6 +113,7 @@ class Store:
             db.execute("CREATE INDEX IF NOT EXISTS tasks_run ON tasks(run_id,created)")
             db.execute("CREATE INDEX IF NOT EXISTS tasks_model ON tasks(model,created)")
             db.execute("CREATE INDEX IF NOT EXISTS tasks_retry ON tasks(retry_of)")
+            initialize_outcome_metrics(db)
             db.execute("DROP TRIGGER IF EXISTS event_task_update")
             db.execute("""CREATE TRIGGER event_task_update AFTER UPDATE ON tasks BEGIN
                 INSERT INTO events(run_id,task_id,at,source,level,type,message)
@@ -512,6 +514,8 @@ class Store:
                 edge = db.execute(f'SELECT id FROM {table} ORDER BY id DESC LIMIT 1 OFFSET ?',(max(0,cap),)).fetchone()
                 removed[table] = db.execute(f'DELETE FROM {table} WHERE NOT {keep} AND (at<? OR id<=?)',
                                             (cutoff,edge[0] if edge else 0)).rowcount
+            removed['metric_tool_outcomes'] = db.execute(
+                'DELETE FROM metric_tool_outcomes WHERE at<?', (cutoff,)).rowcount
         return removed
 
     def run_stages(self, run_id):

@@ -36,6 +36,10 @@ def main():
     web.add_argument('--debug',action='store_true',help='Write local diagnostic logs')
     web.add_argument('--idle-exit',type=int,default=0,help='Stop after this many idle seconds (0 = never)')
     models=sub.add_parser("models",help="Discover OpenCode models");models.add_argument("--json",action="store_true")
+    metrics = sub.add_parser('metrics',help='Show local task outcome metrics as JSON')
+    metrics.add_argument('--project',type=Path)
+    metrics.add_argument('--hours',type=int,default=24)
+    metrics.add_argument('--run')
     status=sub.add_parser("status",help="Show the selected project queue and usage state");status.add_argument("--project",type=Path)
     project=sub.add_parser("project",help="Select a local Git project");project.add_argument("path",type=Path)
     enqueue=sub.add_parser("enqueue",help="Add a worker task");enqueue.add_argument("title");enqueue.add_argument("prompt");enqueue.add_argument("--project",type=Path)
@@ -117,6 +121,15 @@ def main():
         print(json.dumps({"models":rows,"error":error},indent=2) if args.json else "\n".join(f"{'FREE' if m.free else 'PAID?'}\t{m.id}" for m in models))
         return
     if args.command=="project":print(set_project(args.path));return
+    if args.command=='metrics':
+        from .outcome_metrics import MAX_HOURS, report
+        if not 1 <= args.hours <= MAX_HOURS:
+            metrics.error(f'--hours must be from 1 to {MAX_HOURS}')
+        root = args.project or get_project()
+        if not root:
+            raise SystemExit('No project selected. Run: agentforge project <git-repository>')
+        print(json.dumps(report(service(root).store,args.hours,run_id=args.run),indent=2))
+        return
     if args.command=="status":
         root=args.project or get_project()
         if not root:raise SystemExit("No project selected. Run: agentforge project <git-repository>")

@@ -91,6 +91,9 @@ def consume(run, event, tool_calls):
                 tool = tool_calls.pop(block.get('tool_use_id'),None)
                 if tool:
                     error = block.get('is_error',False)
+                    recorder = getattr(run,'record_tool_outcome',None)
+                    if recorder and type(error) is bool:
+                        recorder(block.get('tool_use_id'),not error)
                     run.mcp_state = 'error' if error else 'connected'
                     content = block.get('content')
                     if isinstance(content,list):

@@ -107,6 +107,9 @@ class CodexAdapter(CoordinatorAdapter):
             run.response(run.result)
         elif kind=='item.completed' and item.get('type')=='mcp_tool_call':
             status = item.get('status')
+            recorder = getattr(run,'record_tool_outcome',None)
+            if recorder and status in ('completed','failed'):
+                recorder(item.get('id'),status=='completed' and not item.get('error'))
             run.mcp_state = 'error' if status=='failed' else 'connected'
             error = item.get('error')
             reason = error.get('message') if isinstance(error,dict) else error

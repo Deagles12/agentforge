@@ -94,6 +94,16 @@ class Run:
         if safe:
             self.note(safe)
 
+    def record_tool_outcome(self, call_id, ok):
+        if self.store and self.id:
+            import sqlite3
+            from .outcome_metrics import record
+            try:
+                record(self.store,self.id,self.coordinator,call_id,ok)
+            except sqlite3.Error:
+                # Telemetry must not change the outcome of a running task.
+                return
+
     def record_usage(self, totals, *, final=False):
         if not totals:
             return
