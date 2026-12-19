@@ -1,5 +1,7 @@
 # <img src="agentforge/web_assets/brand-mark.svg" width="32" height="32" alt=""> AgentForge
 
+**License:** [MITNC-1.0](LICENSE) applies only to Deagles12’s original material in the [listed files](LICENSING.md), not to the entire repository.
+
 **A local AI agent orchestration and monitoring platform for coding workflows.**
 
 Use your usual Codex or Claude Code chat as the coordinator, delegate independent work to free OpenRouter models, and monitor the entire swarm from a local dashboard. AgentForge also supports an interactive OpenRouter coordinator powered by OpenCode.
