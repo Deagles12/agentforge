@@ -30,6 +30,10 @@
   <button data-page="settings" type="button" title="Налаштування" aria-label="Налаштування"><span data-icon="settings" aria-hidden="true"></span><span>Налаштування</span></button>
 </nav>
 <main id="main" tabindex="-1" data-view="overview">
+  <section id="session-toolbar" aria-label="Керування активною сесією" hidden>
+    <div class="session-toolbar-info"><span id="toolbar-state" role="status"></span><span id="toolbar-model"></span><span id="toolbar-time"></span></div>
+    <div class="row session-toolbar-actions"><button id="pause" type="button" disabled>Пауза черги</button><button id="stop" type="button" disabled><span class="icon-slot" data-icon="stop" aria-hidden="true"></span>Зупинити</button></div>
+  </section>
   <div id="overview-heading" class="view-heading"><h1>Робочий стіл</h1><div id="metrics" aria-label="Показники"><span>Воркери <b id="metric-workers">—</b></span><span>Завершено <b id="metric-tasks">—</b></span><span>Час сесії <b id="time">—</b></span><span id="metric-alert" hidden></span></div></div>
   <header id="execution-header" class="view-heading" hidden>
     <h1>Виконання</h1>
@@ -73,10 +77,10 @@
     </fieldset>
     </div>
     <div class="row compose-actions">
-      <button id="worker-jump" type="button" aria-expanded="false" aria-controls="swarm-config"><span class="icon-slot" data-icon="worker" aria-hidden="true"></span><span id="config-summary">Воркери</span></button>
+      <button id="worker-jump" type="button" aria-controls="swarm-config"><span class="icon-slot" data-icon="worker" aria-hidden="true"></span><span id="config-summary">Воркери</span></button>
       <small id="start-hint">Спочатку опиши бажаний результат.</small>
       <small id="compose-shortcut" class="composer-shortcut"><kbd>Ctrl</kbd> + <kbd>Enter</kbd></small>
-      <button id="stop" type="button" disabled><span class="icon-slot" data-icon="stop" aria-hidden="true"></span>Зупинити</button><button id="start" class="primary" type="submit" aria-keyshortcuts="Control+Enter"><span data-icon="launch" aria-hidden="true"></span>Запустити завдання</button>
+      <button id="start" class="primary" type="submit" aria-keyshortcuts="Control+Enter"><span data-icon="launch" aria-hidden="true"></span>Запустити завдання</button>
     </div>
     <p id="run-feedback" role="status" aria-live="polite" hidden></p>
     <div id="live-reply" hidden><h2>Відповідь координатора</h2><pre id="run-reply"></pre></div>
@@ -87,13 +91,12 @@
       <code id="launch-command">python -m agentforge.cli openrouter-chat</code>
       <button id="copy-command" type="button" aria-label="Копіювати команду" data-tooltip="Копіювати команду" class="icon-action"><span class="icon-slot" data-icon="copy" aria-hidden="true"></span></button>
     </div>
-    <section id="swarm-config" aria-labelledby="config-title" hidden>
+    <section id="swarm-config" aria-labelledby="config-title">
       <div class="heading config-heading">
         <div class="config-title">
-          <h3 id="config-title"><span class="icon-slot" data-icon="worker" aria-hidden="true"></span>Конфігурація воркерів</h3>
+          <h3 id="config-title" tabindex="-1"><span class="icon-slot" data-icon="worker" aria-hidden="true"></span>Конфігурація воркерів</h3>
           <small id="worker-count" aria-live="polite"></small>
         </div>
-        <button id="close-worker-config" type="button">Згорнути</button>
       </div>
       <div class="row worker-toolbar">
         <select id="swarm-profile" aria-label="Збережений профіль"><option value="">Своя конфігурація</option></select>
@@ -122,9 +125,7 @@
   </section>
   <section id="top-panel" aria-label="Черга" hidden>
     <div class="heading"><h3>Черга</h3><span id="tp-queue" class="status-pill">—</span></div>
-    <div class="row top-line">
-      <button id="pause" disabled>Пауза черги</button>
-    </div>
+    
   </section>
   </section>
   <section id="agents" tabindex="-1" class="panel">
@@ -175,7 +176,7 @@
       <div class="row controls"><button id="older">Старіші події</button><button id="copy" aria-label="Копіювати" data-tooltip="Копіювати" class="icon-action"><span class="icon-slot" data-icon="copy" aria-hidden="true"></span></button><button id="export" aria-label="Експорт" data-tooltip="Експорт" class="icon-action"><span class="icon-slot" data-icon="download" aria-hidden="true"></span></button><label><input id="follow" type="checkbox" checked> Прокрутка</label></div>
       <button id="unread" type="button" hidden></button><ol id="events" tabindex="0" aria-label="Журнал подій"></ol>
     </section>
-    <div id="split" role="separator" aria-label="Ширина панелі завдань" aria-orientation="vertical" tabindex="0" aria-valuemin="30" aria-valuemax="75" aria-valuenow="44"></div>
+    <div id="split" role="separator" aria-label="Ширина панелі завдань" aria-orientation="vertical" tabindex="0" aria-valuemin="30" aria-valuemax="75" aria-valuenow="35"></div>
 
   </div>
   <dialog id="history" class="drawer" aria-label="Історія сесій">

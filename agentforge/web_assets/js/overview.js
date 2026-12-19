@@ -258,7 +258,7 @@ export function renderOverviewStatus(value,{openAgent}) {
   $('metric-alert').hidden = !alerts.length;
   display('metric-alert',alerts.join(' · '));
   setIconText($('run-state'),statusIcon(run.state),run.id ? stateLabel(run.state) : 'Без активної сесії');
-  $('run-state').dataset.tone = run.state === 'failed' ? 'bad' : active(run.state) || run.state === 'completed' ? 'good' : 'unknown';
+  $('run-state').dataset.tone = run.state === 'failed' ? 'bad' : active(run.state) ? 'info' : run.state === 'completed' ? 'good' : 'unknown';
   renderWorkers(topologyWorkers(value),run,openAgent);
   session(run,runWorkers(value));
   renderHealth();
